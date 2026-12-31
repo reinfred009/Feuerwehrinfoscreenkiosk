@@ -1,0 +1,86 @@
+name: LEA-Image bauen
+
+on:
+  workflow_dispatch:
+    inputs:
+      kompression:
+        description: "Kompression des Systems (lz4 startet auf langsamer CPU meist schneller)"
+        type: choice
+        options: [lz4, zstd]
+        default: lz4
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lea-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Bauen, testen, veröffentlichen
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      KOMPRESSION: ${{ inputs.kompression }}
+    steps:
+      - name: Projekt laden
+        uses: actions/checkout@v6
+
+      - name: Versionsnummer festlegen
+        run: echo "VERSION=$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - name: Bauumgebung vorbereiten
+        run: |
+          docker build --pull -t lea-bau bau
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; echo "KVM ist verfügbar"; else echo "::warning::Kein KVM, die Tests laufen langsamer"; fi
+
+      - name: Einzelteile prüfen
+        run: docker run --rm -v "$PWD:/arbeit" -w /arbeit lea-bau python3 tests/teile_test.py
+
+      - name: Image bauen
+        run: |
+          docker run --rm --privileged -v "$PWD:/arbeit" -w /arbeit \
+            -e KOMPRESSION -e VERSION -e REPOSITORY="$GITHUB_REPOSITORY" \
+            lea-bau bash bau/bauen.sh
+
+      - name: Image in QEMU testen
+        run: |
+          docker run --rm --privileged -v "$PWD:/arbeit" -w /arbeit \
+            lea-bau python3 tests/qemu_tests.py ausgabe/lea-kiosk.img ausgabe/lea-kiosk.zip ausgabe/lea-update.tar
+
+      - name: Zusammenfassung
+        if: always()
+        run: |
+          {
+            echo "## LEA-Kiosk $VERSION"
+            for f in bau kompression tests; do
+              if [ -s "ausgabe/$f.md" ]; then echo; cat "ausgabe/$f.md"; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnose bei Fehlern sichern
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: diagnose-${{ github.run_number }}
+          path: |
+            ausgabe/diagnose/
+            ausgabe/*.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Das Image wurde in QEMU geprüft. Die Prüfung am echten IGEL steht in der README (Testliste)."
+            echo
+            echo "**Zum Flashen:** \`lea-kiosk.zip\` herunterladen und unverändert mit balenaEtcher schreiben."
+            echo "\`lea-update.tar\` ist nur für Updates eines bereits eingerichteten Geräts."
+            for f in bau tests kompression; do echo; cat "ausgabe/$f.md"; done
+          } > ausgabe/release.md
+          gh release create "v$VERSION" \
+            ausgabe/lea-kiosk.zip ausgabe/SHA256SUMS.txt ausgabe/lea-update.tar \
+            --target "$GITHUB_SHA" --title "LEA-Kiosk $VERSION" --notes-file ausgabe/release.md --latest
