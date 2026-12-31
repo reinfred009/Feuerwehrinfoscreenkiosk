@@ -1,0 +1,61 @@
+name: Fehler melden
+description: Etwas funktioniert nicht wie beschrieben
+title: "[Fehler] "
+labels: [Fehler]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ⚠️ Niemals Token oder Basis-URL veröffentlichen
+        Diese Meldung kann jeder im Internet lesen. Mit Token und Basis-URL kann jemand Ihre Einsatzdaten sehen.
+        **Nicht hineinkopieren:** Token, Basis-URL, Anmeldelink, Inhalt von `lea.conf`, Fotos oder Bildschirmfotos mit Einsatzdaten.
+        **Token versehentlich veröffentlicht?** Sofort an lea-app@feuerwehr.gv.at wenden und um einen neuen Token bitten. Löschen allein genügt nicht.
+  - type: checkboxes
+    id: pruefung
+    attributes:
+      label: Bitte bestätigen
+      options:
+        - label: Diese Meldung enthält keinen Token, keine Basis-URL und keine Einsatzdaten.
+          required: true
+        - label: Ich habe den Abschnitt „Fehlersuche“ in der Anleitung gelesen.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Was passiert, und was haben Sie erwartet?
+      placeholder: Der rechte Monitor bleibt nach dem Einschalten schwarz …
+    validations:
+      required: true
+  - type: dropdown
+    id: haeufigkeit
+    attributes:
+      label: Wie oft tritt es auf?
+      options: [Immer, Manchmal, Einmalig]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Image-Version
+      description: Steht auf der Download-Seite oder in der ersten Zeile des Berichts
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Gerät, Monitore und Adapter
+      placeholder: |
+        IGEL M340C, 2 GB RAM
+        Links: Monitor …, DP-auf-HDMI-Kabel (Marke, Modell)
+        Rechts: Monitor …, DVI-auf-HDMI-Adapter (Marke, Modell)
+    validations:
+      required: true
+  - type: textarea
+    id: bericht
+    attributes:
+      label: Bericht des Geräts
+      description: |
+        Tastatur anstecken, Strg+Alt+F2, Taste b. Der Bericht liegt danach als lea-bericht.txt auf dem USB-Stick oder auf LEA-CONFIG.
+        Token, Basis-URL und Netzwerkadressen sind darin entfernt. Bitte trotzdem kurz durchsehen, bevor Sie den Text hier einfügen.
+      render: text
