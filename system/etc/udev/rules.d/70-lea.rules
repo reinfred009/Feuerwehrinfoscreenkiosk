@@ -3,3 +3,5 @@ SUBSYSTEM=="input", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{L
 SUBSYSTEM=="input", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{LIBINPUT_IGNORE_DEVICE}="1"
 # Von lea-monitore ausgeloestes Neulesen der Ausgaenge wie eine echte Monitoraenderung behandeln
 SUBSYSTEM=="drm", ACTION=="change", ENV{SYNTH_ARG_LEA}=="1", ENV{HOTPLUG}="1"
+# USB-Stick angesteckt: nach einem Update sehen
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="lea-usb@%k.service"

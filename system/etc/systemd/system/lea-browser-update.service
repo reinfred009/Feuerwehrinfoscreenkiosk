@@ -1,0 +1,16 @@
+[Unit]
+Description=LEA: Chromium automatisch aktualisieren
+After=lea-kiosk.service systemd-networkd.service
+
+[Service]
+ExecStart=/usr/lib/lea/browser-update dienst
+PrivateMounts=yes
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+MemoryHigh=450M
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,9 @@ import unittest
 
 PROJEKT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(PROJEKT, "system/usr/lib/lea")
+GERAET = os.path.join(PROJEKT, "geraete/igel-m340c/geraet.env")
+os.environ.update(LEA_LIB=LIB, LEA_GERAET=GERAET, PYTHONDONTWRITEBYTECODE="1")
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(PROJEKT, "bau"))
 import beigaben  # noqa: E402
 
@@ -20,9 +23,9 @@ def konfig(inhalt: bytes, shell):
         f.write(inhalt)
     try:
         r = subprocess.run(
-            shell + ["-c", f'. {LIB}/konfig.sh; konfig_laden "$1"; konfig_pruefen; '
+            shell + ["-c", f'. {GERAET}; . {LIB}/konfig.sh; konfig_laden "$1"; konfig_pruefen; '
                      'for n in BASIS_URL TOKEN MONITOR_LINKS MONITORE_ERZWINGEN IP_ADRESSE IP_DNS SSH SSH_SCHLUESSEL '
-                     'WARTUNG GRAFIKTREIBER ANZAHL; do eval "printf \'%s=%s\\n\' $n \\"\\$K_$n\\""; done; '
+                     'WARTUNG GRAFIKTREIBER AUTO_UPDATE USB_UPDATE ANZAHL; do eval "printf \'%s=%s\\n\' $n \\"\\$K_$n\\""; done; '
                      'printf "FEHLER=%s\\n" "$KONFIG_FEHLER"', "x", f.name],
             capture_output=True, text=True, check=True)
     finally:
@@ -41,7 +44,12 @@ class Konfiguration(unittest.TestCase):
         with open(os.path.join(PROJEKT, "konfiguration/lea.conf"), "rb") as f:
             v = f.read()
         self.assertNotRegex(v.decode("ascii"), r"(?m)^TOKEN=.+")
-        self.pruefe(v, BASIS_URL="", TOKEN="", MONITOR_LINKS="DP", MONITORE_ERZWINGEN="nein", SSH="nein", WARTUNG="ja", FEHLER="")
+        self.pruefe(v, BASIS_URL="", TOKEN="", MONITOR_LINKS="DP", MONITORE_ERZWINGEN="nein", SSH="nein", WARTUNG="ja",
+                    AUTO_UPDATE="ja", USB_UPDATE="ja", GRAFIKTREIBER="radeon", FEHLER="")
+
+    def test_grafiktreiber(self):
+        self.pruefe("GRAFIKTREIBER=amdgpu\n", GRAFIKTREIBER="amdgpu")
+        self.pruefe("GRAFIKTREIBER=nvidia; reboot\n", GRAFIKTREIBER="radeon")
 
     def test_windows_zeilenenden(self):
         self.pruefe("BASIS_URL=https://lea.example/i/abc\r\nTOKEN=abc-123\r\nMONITOR_LINKS=DVI\r\nMONITORE_ERZWINGEN=Ja\r\n",
@@ -77,6 +85,193 @@ class Konfiguration(unittest.TestCase):
 
     def test_ssh(self):
         self.pruefe("SSH=ja\nSSH_SCHLUESSEL=ssh-ed25519 AAAAC3Nz abc@pc\n", SSH="ja", SSH_SCHLUESSEL="ssh-ed25519 AAAAC3Nz abc@pc")
+
+
+def sh(befehl, **env):
+    return subprocess.run(["dash", "-c", befehl], capture_output=True, text=True, env={**os.environ, **env})
+
+
+class Meldungen(unittest.TestCase):
+    CODES = "kabel ip internet name adresse server uhr belegt ungueltig".split()
+
+    def test_texte_und_json(self):
+        import json
+        for c in self.CODES:
+            r = sh(f'. {LIB}/meldungen.sh; meldung {c}; printf "%s\\n--\\n%s" "$M_TITEL" "$M_SCHRITTE"')
+            titel, schritte = r.stdout.split("\n--\n")
+            self.assertTrue(titel and schritte, c)
+            self.assertNotRegex(r.stdout, r'["\\\\<>]', f"{c}: Zeichen, die JSON stoeren")
+        self.assertEqual(sh(f'. {LIB}/meldungen.sh; meldung unbekannt; printf "%s" "$M_TITEL"').stdout, "")
+        # Funktion aus dem Waechter erzeugt gueltiges JSON
+        with open(LIB + "/waechter", encoding="utf-8") as f:
+            w = f.read()
+        funktion = w[w.index("meldung_json() {"):w.index("warteseite() {")]
+        for c in self.CODES:
+            d = json.loads(sh(f". {LIB}/meldungen.sh\n{funktion}\nmeldung_json {c}").stdout)
+            self.assertGreaterEqual(len(d["schritte"]), 2)
+        self.assertEqual(sh(f". {LIB}/meldungen.sh\n{funktion}\nmeldung_json ok").stdout, "null")
+
+    def diagnose(self, url, kabel=True, **attrappen):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + "/net/eth0")
+            with open(d + "/net/eth0/carrier", "w") as f:
+                f.write("1\n" if kabel else "0\n")
+            teile = {"ip": "echo 2: eth0 inet 192.168.1.5/24", "getent": "exit 0", "curl": "printf 200"} | attrappen
+            code = "".join(f"{n}() {{ ({b}) ; }}\n" for n, b in teile.items())
+            return sh(f". {LIB}/meldungen.sh\n{code}netzdiagnose '{url}'", NETZ=d + "/net").stdout.strip()
+
+    def test_netzdiagnose(self):
+        u = "https://lea.example/i/abc"
+        self.assertEqual(self.diagnose(u), "ok")
+        self.assertEqual(self.diagnose(u, kabel=False), "kabel")
+        self.assertEqual(self.diagnose(u, ip=":"), "ip")
+        self.assertEqual(self.diagnose(u, getent="exit 2"), "internet")
+        self.assertEqual(self.diagnose(u, getent='[ "$2" != lea.example ]'), "name")
+        self.assertEqual(self.diagnose(u, curl="printf 404"), "adresse")
+        self.assertEqual(self.diagnose(u, curl="printf 503"), "server")
+        self.assertEqual(self.diagnose(u, curl="printf 000; exit 7"), "server")
+        self.assertEqual(self.diagnose(u, curl="printf 000; exit 60"), "uhr")
+
+
+class Unkenntlich(unittest.TestCase):
+    def test_bericht(self):
+        with open(PROJEKT + "/system/usr/sbin/lea-info", encoding="utf-8") as f:
+            q = f.read()
+        funktion = q[q.index("unkenntlich() {"):q.index('if [ "${1:-}" = --bericht ]')]
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/token", "w") as f:
+                f.write("a1b2.c3d4+geheim\n")
+            ein = ("Token a1b2.c3d4+geheim und https://lea.example/i/meine-feuerwehr/login#" "token=a1b2.c3d4+geheim\n"
+                   "Pfad /i/meine-feuerwehr auf lea.example, MAC 00:e0:c5:12:34:56, Adresse 192.168.17.23 und 2001:db8:1:2::5\n"
+                   "Zeit 13:45:10, PCI 0000:00:01.0, Chromium 156.0.8078.79 bleibt\n")
+            r = subprocess.run(["bash", "-c", f"LEA_ZUSTAND={d}; BASIS_URL=https://lea.example/i/meine-feuerwehr\n{funktion}\nunkenntlich"],
+                               input=ein, capture_output=True, text=True, check=True).stdout
+        for geheim in ("geheim", "meine-feuerwehr", "lea.example", "12:34:56", "17.23", "db8"):
+            self.assertNotIn(geheim, r)
+        for bleibt in ("13:45:10", "0000:00:01.0", "156.0.8078.79", "192.168.x.x"):
+            self.assertIn(bleibt, r)
+
+
+class SystemUpdate(unittest.TestCase):
+    """lea-update mit nachgestellten Partitionen, auch mit Abbruch mitten im Schreiben."""
+
+    def setUp(self):
+        import hashlib
+        self.d = d = tempfile.mkdtemp()
+        for o in ("run", "daten/lea", "boot/boot/a", "boot/boot/b", "boot/boot/grub", "arch"):
+            os.makedirs(f"{d}/{o}")
+        shutil.copytree(LIB, d + "/lib")
+        for f in os.listdir(d + "/lib"):
+            os.chmod(f"{d}/lib/{f}", 0o755)
+        with open(d + "/lib/gemeinsam.sh", "a", encoding="utf-8") as f:
+            f.write(f"\nLEA_BOOT={d}/boot\nboot_ein() {{ :; }}\nboot_aus() {{ :; }}\npartition() {{ echo {d}/p$1; }}\n")
+        for n, i in (("cmdline", "quiet lea.slot=a\n"), ("boot/boot/a/vmlinuz", "alt"), ("boot/boot/a/initrd.img", "alt"),
+                     ("boot/boot/grub/grubenv", "# GRUB Environment Block\nlea_slot=a\nlea_probe=\nlea_extra=\nlea_zusatz=\n".ljust(1024, "#")),
+                     ("daten/lea/token", "geheim"), ("arch/vmlinuz", "neuer Kern"), ("arch/initrd.img", "neues Startsystem"),
+                     ("arch/VERSION", "LEA-Kiosk v1.0.1\nGERAET=igel-m340c\n")):
+            with open(f"{d}/{n}", "w") as f:
+                f.write(i)
+        for p, g in (("p5", 12), ("p6", 12)):
+            with open(f"{d}/{p}", "wb") as f:
+                f.truncate(g << 20)
+        with open(d + "/arch/wurzel.squashfs", "wb") as f:
+            f.write(os.urandom(9 << 20))
+        with open(d + "/arch/PRUEFSUMMEN", "w") as f:
+            for n in ("vmlinuz", "initrd.img", "wurzel.squashfs"):
+                with open(f"{d}/arch/{n}", "rb") as q:
+                    b = q.read()
+                f.write(f"{hashlib.sha256(b).hexdigest()}  {n}  {len(b)}\n")
+        subprocess.run(["tar", "-C", d + "/arch", "-cf", d + "/neu.tar", "PRUEFSUMMEN", "VERSION", "vmlinuz", "initrd.img", "wurzel.squashfs"], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def lauf(self, datei, **env):
+        with open(PROJEKT + "/system/usr/sbin/lea-update", encoding="utf-8") as f:
+            q = f.read().replace('[ "$(id -u)" = 0 ]', "true")
+        with open(self.d + "/lea-update", "w", encoding="utf-8") as f:
+            f.write(q)
+        return subprocess.run(["bash", self.d + "/lea-update", datei], capture_output=True, text=True, env={
+            **os.environ, "LEA_LIB": self.d + "/lib", "LEA_RUN": self.d + "/run", "LEA_DATEN": self.d + "/daten",
+            "LEA_CMDLINE": self.d + "/cmdline", **env})
+
+    def env(self):
+        with open(self.d + "/boot/boot/grub/grubenv") as f:
+            t = f.read()
+        self.assertEqual(len(t), 1024)
+        return dict(z.split("=", 1) for z in t.splitlines() if "=" in z)
+
+    def test_erfolg(self):
+        r = self.lauf(self.d + "/neu.tar")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("LEA-Kiosk v1.0.1", r.stdout)
+        self.assertEqual((self.env()["lea_slot"], self.env()["lea_probe"]), ("a", "b"))
+        with open(self.d + "/p6", "rb") as a, open(self.d + "/arch/wurzel.squashfs", "rb") as b:
+            self.assertEqual(a.read(9 << 20), b.read())
+        with open(self.d + "/daten/lea/token") as f:
+            self.assertEqual(f.read(), "geheim")
+
+    def test_beschaedigte_datei(self):
+        for name, aendern in (("gekuerzt", lambda b: b[:len(b) // 2]), ("veraendert", lambda b: b[:-(4 << 20)] + b"X" + b[-(4 << 20) + 1:])):
+            with open(self.d + "/neu.tar", "rb") as f, open(f"{self.d}/{name}.tar", "wb") as g:
+                g.write(aendern(f.read()))
+            r = self.lauf(f"{self.d}/{name}.tar")
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("Das bisherige System bleibt unver", r.stdout)
+            self.assertEqual((self.env()["lea_slot"], self.env()["lea_probe"]), ("a", ""))
+
+    def test_stromausfall_beim_schreiben(self):
+        # dd durch einen Befehl ersetzen, der nach der Haelfte die ganze Gruppe toetet
+        os.makedirs(self.d + "/stub")
+        with open(self.d + "/stub/dd", "w") as f:
+            f.write('#!/bin/sh\nfor a; do case $a in of=*/p6) head -c 4000000 | /usr/bin/dd of="${a#of=}" conv=notrunc; kill -9 0 ;; esac; done\nexec /usr/bin/dd "$@"\n')
+        os.chmod(self.d + "/stub/dd", 0o755)
+        with open(self.d + "/lib/gemeinsam.sh", "a") as f:
+            f.write(f"PATH={self.d}/stub:$PATH\n")
+        with open(self.d + "/boot/boot/grub/grubenv", "r+") as f:    # vorher wartete schon ein anderes Update
+            t = f.read().replace("lea_probe=\n", "lea_probe=b\n")[:1024]
+            f.seek(0)
+            f.write(t)
+        subprocess.run(["setsid", "-w", "bash", "-c", "true"], check=True)
+        with open(PROJEKT + "/system/usr/sbin/lea-update", encoding="utf-8") as f, open(self.d + "/u", "w", encoding="utf-8") as g:
+            g.write(f.read().replace('[ "$(id -u)" = 0 ]', "true"))
+        subprocess.run(["setsid", "-w", "bash", self.d + "/u", self.d + "/neu.tar"], capture_output=True, env={
+            **os.environ, "LEA_LIB": self.d + "/lib", "LEA_RUN": self.d + "/run", "LEA_DATEN": self.d + "/daten", "LEA_CMDLINE": self.d + "/cmdline"})
+        self.assertEqual((self.env()["lea_slot"], self.env()["lea_probe"]), ("a", ""), "altes System muss starten")
+        self.assertFalse(os.path.exists(self.d + "/daten/lea/update-laeuft"))
+        shutil.rmtree(self.d + "/stub")
+        r = self.lauf(self.d + "/neu.tar")
+        self.assertEqual(r.returncode, 0, "zweiter Versuch gelingt: " + r.stdout + r.stderr)
+
+
+class Projektregeln(unittest.TestCase):
+    """Bedingungen fuer das Hochladen ueber die GitHub-Webseite und fuer die Weitergabe."""
+
+    def dateien(self):
+        for ordner, unter, namen in os.walk(PROJEKT):
+            unter[:] = [u for u in unter if u not in (".git", "ausgabe", "__pycache__")]
+            yield ordner, unter, namen
+
+    def test_hochladbar(self):
+        alle = []
+        for ordner, unter, namen in self.dateien():
+            self.assertTrue(unter or namen, f"leerer Ordner {ordner}")
+            alle += [os.path.join(ordner, n) for n in namen]
+        self.assertLessEqual(len(alle), 100)
+        for p in alle:
+            self.assertFalse(os.path.islink(p), p)
+            self.assertLess(os.path.getsize(p), 25 << 20)
+
+    def test_version_und_aenderungen(self):
+        with open(PROJEKT + "/VERSION") as f:
+            v = f.readline().strip()
+        self.assertRegex(v, r"^v\d+\.\d+\.\d+$")
+        with open(PROJEKT + "/CHANGELOG.md", encoding="utf-8") as f:
+            self.assertIn(f"## {v} ", f.read(), "CHANGELOG.md braucht einen Abschnitt zur Version")
+
+    def test_keine_geheimnisse(self):
+        r = subprocess.run([sys.executable, PROJEKT + "/bau/geheimnissuche.py", "--projekt", PROJEKT], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
 
 
 class TokenLoeschen(unittest.TestCase):
@@ -218,6 +413,16 @@ class Monitore(unittest.TestCase):
         # Monitor kommt spaeter dazu und wird von cage zuerst rechts angehaengt
         self.beide()
         self.assertEqual(self.lauf()["DP-1"][1], "0,0")
+
+    def test_nur_ein_monitor(self):
+        for name in ("DP-1", "DVI-I-1"):
+            with self.subTest(name):
+                self.ausgang("DP-1", "disconnected", edid=False)
+                self.ausgang("DVI-I-1", "disconnected", edid=False)
+                self.ausgang(name, "connected")
+                self.randr(**{name.replace("-", "_"): dict(an=True, pos="0,0", modi=[M60], modus=M60)})
+                self.assertEqual(self.lauf(mal=2), {name: (True, "0,0", M60)})
+                self.assertFalse(os.path.exists(self.d + "/befehle"), "bei einem Monitor ist nichts umzustellen")
 
     def test_kein_monitor(self):
         self.ausgang("DP-1", "disconnected", edid=False)

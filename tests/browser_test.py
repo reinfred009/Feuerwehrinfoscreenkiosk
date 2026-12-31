@@ -33,6 +33,7 @@ D, R = "/daten", "/run/lea"
 BILD = "/tmp/lea-test-daten.img"
 FAT = "/tmp/lea-test-fat"
 EXT4_IOC_SHUTDOWN = 0x8004587D
+WAECHTER = {"NEUVERSUCH": "6", "DIAGNOSE_AB": "3"}
 prozesse = []
 fehler = []
 
@@ -55,16 +56,26 @@ def einrichten():
     for f in glob.glob("/usr/lib/lea/*"):
         os.chmod(f, 0o755)
     os.makedirs("/usr/share/lea", exist_ok=True)
+    os.makedirs("/etc/lea", exist_ok=True)
+    shutil.copy(f"{PROJEKT}/geraete/igel-m340c/geraet.env", "/etc/lea/")
+    chromium_version("100.0.0.0")
     shutil.copy(f"{PROJEKT}/system/usr/share/lea/warten.html", "/usr/share/lea/")
     sh("gcc", "-O2", "-o", "/usr/lib/lea/lea-seite", f"{PROJEKT}/bau/lea-seite.c")
     with open("/usr/lib/lea/gemeinsam.sh", "a", encoding="utf-8") as f:
         f.write(f"\nLEA_FAT={FAT}\nfat_ein() {{ :; }}\nfat_aus() {{ sync; }}\n")
+        if not shutil.which("ip"):
+            f.write("ip() { echo '2: eth0 inet 192.168.1.5/24'; }\n")
     with open("/usr/lib/lea/bootenv", "w", encoding="utf-8") as f:
         f.write("#!/bin/sh\nexit 0\n")
     os.makedirs(D, exist_ok=True)
     os.makedirs(FAT, exist_ok=True)
     sh("truncate", "-s", "700M", BILD)
     sh("mke2fs", "-q", "-F", "-t", "ext4", "-J", "size=16", BILD)
+
+
+def chromium_version(v):
+    with open("/etc/lea/version", "w", encoding="utf-8") as f:
+        f.write(f"LEA-Kiosk v0.0.0\nCHROMIUM={v}-1~deb13u1\n")
 
 
 def einbinden():
@@ -87,7 +98,7 @@ def start_dienste(stabil=12):
     prozesse.append(subprocess.Popen(["setpriv", "--reuid=kiosk", "--regid=kiosk", "--clear-groups",
                                       "/usr/lib/lea/browser-schleife"], env=env, stdout=log, stderr=log,
                                      start_new_session=True))
-    prozesse.append(subprocess.Popen(["/usr/lib/lea/waechter"], env={**os.environ, "STABIL": str(stabil), "TAKT": "2"},
+    prozesse.append(subprocess.Popen(["/usr/lib/lea/waechter"], env={**os.environ, "STABIL": str(stabil), "TAKT": "2", **WAECHTER},
                                      stdout=log, stderr=log, start_new_session=True))
 
 
@@ -127,6 +138,18 @@ def speicherdateien():
 def seiten():
     with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json/list", timeout=5) as r:
         return json.load(r)
+
+
+def titel():
+    """Ueberschrift des Hinweises, der gerade auf dem Bildschirm steht."""
+    r = subprocess.run(["/usr/lib/lea/lea-seite", str(DEBUG), "3000", "abfrage"], capture_output=True, text=True, check=False,
+                       input='location.protocol==="file:"&&document.querySelector("h1")?document.querySelector("h1").textContent:""')
+    return json.loads(f'"{r.stdout.strip()}"')
+
+
+def bild(name):
+    if os.environ.get("BILDER"):
+        subprocess.run(["import", "-display", ":77", "-window", "root", "-resize", "1920x", f"{os.environ['BILDER']}/{name}.png"], check=False)
 
 
 def warte_bis(f, frist):
@@ -297,10 +320,78 @@ def main():
 
         # Aufgehaengte Seite
         pid1 = open(f"{R}/kiosk/browser.pid").read()
-        time.sleep(4)
+        time.sleep(14)
         os.kill(int(pid1), signal.SIGSTOP)
         ok = warte_bis(lambda: open(f"{R}/kiosk/browser.pid").read() != pid1, 90)
         pruefe("Haengender Browser wird neu gestartet", ok and lea.warte(40) is not None)
+
+        # Anderes Geraet hat den Infoscreen uebernommen: Hinweis, nach "Geraet abmelden" geht es von selbst weiter
+        geraet = lea.letzte()[1]
+        with lea.sperre:
+            lea.geraet = "anderes-geraet"
+        alles_beenden()
+        start_dienste()
+        pruefe("Belegter Infoscreen: verstaendlicher Hinweis auf dem Bildschirm",
+               warte_bis(lambda: "auf einem anderen Gerät" in titel(), 60), titel())
+        bild("belegt")
+        with lea.sperre:
+            lea.geraet = None
+        t0 = time.time()
+        m = lea.warte(60, seit=t0)
+        pruefe("Nach dem Abmelden im Portal meldet sich der Bildschirm von selbst an", m is not None, f"{time.time() - t0:.0f} s")
+
+        # Token abgelehnt
+        alles_beenden()
+        with lea.sperre:
+            lea.geraet, lea.token = None, "ein-anderer"
+        os.unlink(f"{D}/lea/angemeldet") if os.path.exists(f"{D}/lea/angemeldet") else None
+        start_dienste()
+        pruefe("Abgelehnter Token: verstaendlicher Hinweis", warte_bis(lambda: "Token abgelehnt" in titel(), 60), titel())
+        bild("ungueltig")
+        with lea.sperre:
+            lea.token = TOKEN + "-neu"
+        pruefe("Danach neuer Versuch ohne Eingriff", lea.warte(60, seit=time.time()) is not None)
+
+        # Falsche Adresse: Server antwortet, Seite gibt es nicht
+        alles_beenden()
+        einstellungen = open(f"{R}/einstellungen.sh", encoding="utf-8").read()
+        with open(f"{R}/einstellungen.sh", "w", encoding="utf-8") as f:
+            f.write(einstellungen + f"BASIS_URL='http://127.0.0.1:{PORT}/gibt/es/nicht'\n")
+        start_dienste()
+        pruefe("Falsche Adresse: verstaendlicher Hinweis", warte_bis(lambda: "Infoscreen nicht gefunden" in titel(), 60), titel())
+        bild("adresse")
+        # Server nicht erreichbar: Ursache erscheint auf der Warteseite
+        alles_beenden()
+        with open(f"{R}/einstellungen.sh", "w", encoding="utf-8") as f:
+            f.write(einstellungen + "BASIS_URL='http://127.0.0.1:9/infoscreen'\n")
+        start_dienste()
+        pruefe("Server nicht erreichbar: Ursache steht auf der Warteseite", warte_bis(lambda: titel() != "", 60), titel())
+        bild("server")
+        with open(f"{R}/einstellungen.sh", "w", encoding="utf-8") as f:
+            f.write(einstellungen)
+
+        # Chromium-Update und Rueckfall auf die alte Version
+        alles_beenden()
+        start_dienste()
+        geraet = (lea.warte(60) or [0, None])[1]
+        time.sleep(16)
+        alles_beenden()
+        with open(f"{D}/profil/aktuell/Last Version", encoding="utf-8") as f:
+            echt = f.read().strip()
+        chromium_version("999.0.0.0")
+        start_dienste()
+        m = lea.warte(60, seit=time.time())
+        pruefe("Vor einer neueren Chromium-Version wird das Profil kopiert",
+               m is not None and m[1] == geraet and os.path.exists(f"{D}/profil/vor-update/.vollstaendig"))
+        alles_beenden()
+        with open(f"{D}/profil/aktuell/Last Version", "w", encoding="utf-8") as f:
+            f.write("999.0.0.0")
+        shutil.rmtree(f"{D}/profil/sicherung", ignore_errors=True)
+        chromium_version(echt)
+        start_dienste()
+        m = lea.warte(60, seit=time.time())
+        pruefe("Beim Rueckfall auf die alte Version wird die passende Kopie verwendet",
+               m is not None and m[1] == geraet and "ist aelter als das Profil" in log_text())
 
         pruefe("Token kommt im Protokoll nicht vor", TOKEN not in log_text())
         if os.path.exists(f"{D}/protokoll/bootzeiten.csv"):

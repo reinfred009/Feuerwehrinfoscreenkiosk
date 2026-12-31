@@ -34,6 +34,7 @@ absturzmerker_entfernen() {
 fehler=0
 while :; do
     "$LEA_LIB/profil" pruefen
+    "$LEA_LIB/profil" versionswechsel "$(sed -n 's/^CHROMIUM=//p' "${LEA_VERSION:-/etc/lea/version}" 2>/dev/null)"
     absturzmerker_entfernen
     startdaten
     set -- \
@@ -51,7 +52,7 @@ while :; do
         --disable-extensions --disable-pinch --overscroll-history-navigation=0 \
         --autoplay-policy=no-user-gesture-required \
         --renderer-process-limit=3 \
-        --disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls
+        --disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls,NetworkTimeServiceQuerying
     [ "${LEA_SOFTWARE:-nein}" = nein ] || set -- "$@" --disable-gpu
     if [ -r "$LEA_ZUSTAND/browser-optionen" ]; then
         while IFS= read -r o; do

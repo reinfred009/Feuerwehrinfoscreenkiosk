@@ -1,12 +1,67 @@
 #!/bin/bash
-# Zeigt alle Angaben zum Geraet. "lea-info --edid" speichert zusaetzlich die EDID beider Monitore.
+# Zeigt alle Angaben zum Geraet. Token, Basis-URL, Seriennummern und genaue Netzwerkadressen
+# werden nie ausgegeben, damit sich die Ausgabe gefahrlos in eine Fehlermeldung kopieren laesst.
+#   lea-info            Angaben anzeigen
+#   lea-info --edid     zusaetzlich die EDID der angeschlossenen Monitore speichern
+#   lea-info --bericht  Angaben und Protokoll als Datei auf LEA-CONFIG ablegen
 . "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
 einstellungen
 DRM=${DRM:-/sys/class/drm}
 z() { printf '  %-22s %s\n' "$1" "$2"; }
 lies() { cat "$1" 2>/dev/null; }
 
-edid_name() { # Hersteller, Modell, Seriennummer aus der EDID
+# Entfernt alles, was den Bildschirm oder die Feuerwehr erkennbar macht
+unkenntlich() {
+    local host=${BASIS_URL#*://}; host=${host%%/*}; host=${host%%:*}
+    local token=; [ ! -r "$LEA_ZUSTAND/token" ] || read -r token <"$LEA_ZUSTAND/token"
+    LC_ALL=C A_T="$token" A_U="$BASIS_URL" A_P="${BASIS_URL#*://"$host"}" A_H="$host" A_N="$(cat /etc/hostname 2>/dev/null)" awk '
+        function weg(z, t, e,   p, r) {
+            if (length(t) < 4) return z
+            r = ""
+            while ((p = index(z, t)) > 0) { r = r substr(z, 1, p - 1) e; z = substr(z, p + length(t)) }
+            return r z
+        }
+        { z = weg($0, ENVIRON["A_T"], "<TOKEN>"); z = weg(z, ENVIRON["A_U"], "<BASIS-URL>")
+          z = weg(z, ENVIRON["A_P"], "<PFAD>"); z = weg(z, ENVIRON["A_H"], "<SERVER>"); z = weg(z, ENVIRON["A_N"], "<GERAET>")
+          gsub(MAC, "<MAC>", z)
+          gsub(/#token=[^ "]*/, "#token=<TOKEN>", z)
+          gsub(/[0-9a-fA-F]+:[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]+/, "<IPv6>", z)
+          print ipv4(z) }
+        BEGIN { x = "[0-9a-fA-F][0-9a-fA-F]"; MAC = x ":" x ":" x ":" x ":" x ":" x }
+        function ipv4(z,   r, t, n, a) {
+            r = ""
+            while (match(z, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
+                t = substr(z, RSTART, RLENGTH); n = split(t, a, ".")
+                if (a[1] <= 255 && a[2] <= 255 && a[3] <= 255 && a[4] <= 255 && a[1] != 127) t = a[1] "." a[2] ".x.x"
+                r = r substr(z, 1, RSTART - 1) t; z = substr(z, RSTART + RLENGTH)
+            }
+            return r z
+        }'
+}
+
+if [ "${1:-}" = --bericht ]; then
+    {
+        echo "Bericht vom $(date '+%d.%m.%Y %H:%M'). Token, Basis-URL und Netzwerkadressen sind entfernt."
+        echo "Bitte vor dem Veroeffentlichen trotzdem kurz durchsehen."
+        echo; "$0"; echo; echo "== Protokoll dieses Starts"
+        journalctl -b --no-pager -o short-monotonic 2>/dev/null | tail -n 1500
+        echo; echo "== Kernelmeldungen zur Grafik"; dmesg 2>/dev/null | grep -iE 'drm|radeon|amdgpu|edid' | tail -n 100
+    } | unkenntlich >"$LEA_RUN/lea-bericht.txt"
+    if fat_ein; then
+        sed 's/$/\r/' "$LEA_RUN/lea-bericht.txt" >"$LEA_FAT/lea-bericht.txt"; fat_aus
+        echo "Gespeichert als lea-bericht.txt auf LEA-CONFIG."
+    else echo "LEA-CONFIG nicht beschreibbar, Bericht liegt in $LEA_RUN/lea-bericht.txt"; fi
+    ort=$LEA_RUN/stick; read -r eigen <"$LEA_RUN/datentraeger"
+    for p in /dev/sd[a-z][0-9] /dev/sd[a-z]; do
+        case ${p#/dev/} in "$eigen"*) continue ;; esac
+        [ -b "$p" ] && mkdir -p "$ort" && mount "$p" "$ort" 2>/dev/null || continue
+        cp "$LEA_RUN/lea-bericht.txt" "$ort/" && echo "Zusaetzlich auf dem USB-Stick gespeichert."
+        umount "$ort"; break
+    done
+    exit 0
+fi
+
+edid_name() { # Hersteller und Modell aus der EDID, ohne Seriennummer
     local b h i n= t s= art
     b=$(od -An -v -tu1 "$1" 2>/dev/null | tr -s ' \n' ' ')
     read -r -a h <<<"$b"
@@ -16,26 +71,30 @@ edid_name() { # Hersteller, Modell, Seriennummer aus der EDID
     for i in 54 72 90 108; do
         [ "${h[i]}" = 0 ] && [ "${h[i+1]}" = 0 ] || continue
         art=${h[i+3]}
-        [ "$art" = 252 ] || [ "$art" = 255 ] || continue
+        [ "$art" = 252 ] || continue
         t=
         for ((k = i + 5; k < i + 18; k++)); do
             [ "${h[k]}" != 10 ] || break
             printf -v s '%b' "$(printf '\\x%x' "${h[k]}")"; t+=$s
         done
-        if [ "$art" = 252 ]; then n="$n $t"; else n="$n (Seriennummer $t)"; fi
+        n="$n $t"
     done
     printf '%s' "$n"
 }
 
-echo "== Geraet"
+echo "== Image"
+z "Image-Version" "$(lies /etc/lea/version | head -n 1)"
+z Chromium "$(sed -n 's/^CHROMIUM=//p' /etc/lea/version 2>/dev/null)"
+z Kernel "$(uname -r)"
+z Systemplatz "$(systemplatz)$([ -r "$LEA_ZUSTAND/update-laeuft" ] && sed -n 's/^name=/, wartet auf den naechsten Start: /p' "$LEA_ZUSTAND/update-laeuft")"
+z "Automatische Updates" "${AUTO_UPDATE:-ja}$(t=$(lies "$LEA_ZUSTAND/update-geprueft"); [ -z "$t" ] || date -d "@$t" ', zuletzt geprueft am %d.%m.%Y')"
+
+echo; echo "== Geraet"
 z CPU "$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -n 1) ($(grep -c ^processor /proc/cpuinfo) Kerne)"
 z RAM "$(awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { printf "%d MB, davon frei %d MB", t / 1024, a / 1024 }' /proc/meminfo)"
 z Hersteller/Modell "$(lies /sys/class/dmi/id/sys_vendor) $(lies /sys/class/dmi/id/product_name)"
 z BIOS "$(lies /sys/class/dmi/id/bios_vendor), Version $(lies /sys/class/dmi/id/bios_version), $(lies /sys/class/dmi/id/bios_date)"
 if [ -d /sys/firmware/efi ]; then z Startmodus UEFI; else z Startmodus "Legacy-BIOS"; fi
-read -r zeile </proc/cmdline
-p=${zeile##*lea.slot=}
-z System "$(lies /etc/lea/version | head -n 1), Platz ${p%% *}"
 z Datentraeger "$(d=$(lies "$LEA_RUN/datentraeger"); printf '%s %s' "$d" "$(lies "/sys/block/$d/device/model")")"
 z Datenpartition "$(df -h --output=used,size "$LEA_DATEN" 2>/dev/null | awk 'NR == 2 { print $1 " von " $2 " belegt" }')"
 for t in /sys/class/hwmon/hwmon*/temp1_input; do
@@ -70,12 +129,15 @@ case $(lies "$LEA_RUN/anzeige") in
 esac
 
 echo; echo "== Netzwerk"
-ip -br address show scope global 2>/dev/null | sed 's/^/  /'
-z Adresse "${BASIS_URL:-nicht eingetragen}"
+for i in /sys/class/net/e*; do
+    [ -e "$i" ] && z "Anschluss ${i##*/}" "$([ "$(lies "$i/carrier")" = 1 ] && v=$(lies "$i/speed"); echo "Kabel erkannt$([ "${v:-0}" -le 0 ] || echo ", $v Mbit/s")" || echo "kein Kabel erkannt")"
+done
+z "IP-Adresse" "$(ip -4 -o address show scope global 2>/dev/null | awk '{ split($4, a, "[./]"); print a[1] "." a[2] ".x.x"; da = 1 } END { if (!da) print "keine" }' | head -n 1)"
+z "Basis-URL" "$([ -n "$BASIS_URL" ] && echo "eingetragen (ausgeblendet)" || echo "fehlt")"
 z "Uhr synchronisiert" "$([ -e /run/systemd/timesync/synchronized ] && echo ja || echo nein), $(date '+%d.%m.%Y %H:%M:%S')"
 
 echo; echo "== Einrichtung"
-z Token "$([ -s "$LEA_ZUSTAND/token" ] && echo "gespeichert" || echo "fehlt")"
+z Token "$([ -s "$LEA_ZUSTAND/token" ] && echo "gespeichert (ausgeblendet)" || echo "fehlt")"
 z Angemeldet "$(lies "$LEA_ZUSTAND/angemeldet" || echo nein)"
 z Profilsicherung "$(stat -c %y "$LEA_PROFIL/sicherung/.vollstaendig" 2>/dev/null | cut -c1-16)"
 

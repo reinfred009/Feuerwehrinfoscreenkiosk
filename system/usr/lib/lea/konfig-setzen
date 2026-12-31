@@ -3,7 +3,7 @@
 # Aufruf: konfig-setzen NAME WERT   (nicht fuer den Token verwenden)
 . "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
 name=$1 wert=$2
-case $name in BASIS_URL|MONITOR_LINKS|MONITORE_ERZWINGEN|GRAFIKTREIBER|SSH|WARTUNG) ;; *) exit 2 ;; esac
+case $name in BASIS_URL|MONITOR_LINKS|MONITORE_ERZWINGEN|GRAFIKTREIBER|SSH|WARTUNG|AUTO_UPDATE|USB_UPDATE) ;; *) exit 2 ;; esac
 fat_ein || exit 1
 datei=$LEA_FAT/lea.conf
 [ -s "$datei" ] || cat "$LEA_ZUSTAND/lea.conf" >"$datei" 2>/dev/null || cat /usr/share/lea/lea.conf >"$datei"

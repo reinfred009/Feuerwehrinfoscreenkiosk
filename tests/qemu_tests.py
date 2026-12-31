@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prueft das fertige Image in QEMU.
 
-Aufruf: qemu_tests.py <lea-kiosk.img> <lea-kiosk.zip> <lea-update.tar>
+Aufruf: qemu_tests.py <lea-kiosk.img> <lea-kiosk.zip> <lea-update.tar>  (als root, im Container aus bau/Dockerfile)
 Abnahmepruefungen muessen bestehen, sonst endet das Programm mit Fehler und es gibt
 kein Release. Zusatzpruefungen werden nur im Bericht ausgewiesen.
 """
@@ -34,6 +34,8 @@ F = 1 if KVM else 8                       # Fristen ohne Hardwarebeschleunigung 
 VOLL, HALB = (3840, 1080), (1920, 1080)
 P1, P1_G, P2, P2_G, P3, P5 = 2048 * 512, 131072 * 512, 133120 * 512, 262144 * 512, 395264 * 512, 3274752 * 512
 os.environ["MTOOLS_SKIP_CHECK"] = "1"
+KENNUNGEN = "cat /etc/machine-id; ssh-keygen -lf /daten/ssh/ssh_host_ed25519_key | cut -d' ' -f2; hostname"
+FREMD_ERLAUBT = ("debian.org", "univie.ac.at", "pool.ntp.org")     # Pakete und Uhrzeit
 ergebnisse = []
 notizen = []
 
@@ -94,7 +96,7 @@ class Vnc:
 class Maschine:
     nummer = 0
 
-    def __init__(self, platte, uefi=False, ram=2048, monitor2=True):
+    def __init__(self, platte, uefi=False, ram=2048, monitor1=True, monitor2=True, stick=None):
         Maschine.nummer += 1
         self.d = f"{T}/vm{Maschine.nummer}"
         os.makedirs(self.d)
@@ -105,8 +107,11 @@ class Maschine:
                "-device", "virtio-vga,id=gpu0,max_outputs=2,xres=1920,yres=1080",
                "-vnc", f"unix:{self.d}/vnc0,display=gpu0,head=0", "-vnc", f"unix:{self.d}/vnc1,display=gpu0,head=1",
                "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", "-device", "e1000e,netdev=n0",
-               "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet",
+               "-object", f"filter-dump,id=mitschnitt,netdev=n0,file={self.d}/netz.pcap",
+               "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd", "-device", "usb-tablet",
                "-serial", f"file:{self.serie}", "-qmp", f"unix:{self.d}/qmp,server=on,wait=off", "-rtc", "base=utc"]
+        if stick:       # liegt bereit und wird erst mit stick_anstecken() sichtbar
+            cmd += ["-drive", f"file={stick},if=none,id=stick,format=raw"]
         if uefi:
             code = next(p for p in ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd") if os.path.exists(p))
             shutil.copy(code.replace("CODE", "VARS"), f"{self.d}/vars.fd")
@@ -118,7 +123,11 @@ class Maschine:
         self.vnc = []
         try:
             self.vnc = [Vnc(f"{self.d}/vnc{i}") for i in range(2)]
-            self.vnc[0].groesse(1920, 1080)
+            if monitor1:
+                self.vnc[0].groesse(1920, 1080)
+            else:
+                self.vnc[0].groesse(1024, 768)      # erst eine andere Groesse, damit QEMU die 0 weitergibt
+                self.vnc[0].groesse(0, 0)
             if monitor2:
                 self.vnc[1].groesse(1920, 1080)
         except Exception:
@@ -141,6 +150,38 @@ class Maschine:
                     break
         s.close()
         return a
+
+    def stick_anstecken(self):
+        a = self.qmp("device_add", driver="usb-storage", drive="stick", id="usbstick", bus="xhci.0")
+        return "return" in a
+
+    def ssh_antwortet(self):
+        """Kommt auf dem SSH-Anschluss eine Begruessung?"""
+        try:
+            with socket.create_connection(("127.0.0.1", SSH_PORT), timeout=5) as s:
+                return s.recv(4) == b"SSH-"
+        except OSError:
+            return False
+
+    def dns_namen(self):
+        """Namen aller DNS-Anfragen aus dem Netzwerkmitschnitt."""
+        with open(f"{self.d}/netz.pcap", "rb") as f:
+            d = f.read()
+        namen, i = set(), 24
+        while i + 16 <= len(d):
+            n = struct.unpack("<I", d[i + 8:i + 12])[0]
+            p, i = d[i + 16:i + 16 + n], i + 16 + n
+            if len(p) < 55 or p[12:14] != b"\x08\x00" or p[23] != 17:
+                continue
+            u = 14 + (p[14] & 15) * 4
+            if struct.unpack(">H", p[u + 2:u + 4])[0] != 53:
+                continue
+            q, teile = u + 8 + 12, []
+            while q < len(p) and p[q]:
+                teile.append(p[q + 1:q + 1 + p[q]].decode("ascii", "replace"))
+                q += 1 + p[q]
+            namen.add(".".join(teile).lower())
+        return namen
 
     def ssh(self, befehl, frist=60):
         return subprocess.run(["ssh", "-i", f"{T}/key", "-p", str(SSH_PORT), "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
@@ -276,6 +317,34 @@ def platte_neu(name, **einstellungen):
     return ziel
 
 
+def naechste_version():
+    """Baut aus der Update-Datei eine Version v99.0.0, also ein echtes Update auf die naechste Version."""
+    d = f"{T}/naechste"
+    os.makedirs(d)
+    sh("tar", "-xf", UPDATE, "-C", d)
+    sh("unsquashfs", "-quiet", "-no-progress", "-d", f"{d}/wurzel", f"{d}/wurzel.squashfs", stdout=subprocess.DEVNULL)
+    for f in (f"{d}/wurzel/etc/lea/version", f"{d}/VERSION"):
+        with open(f, encoding="utf-8") as h:
+            zeilen = h.read().splitlines()
+        with open(f, "w", encoding="utf-8") as h:
+            h.write("\n".join(["LEA-Kiosk v99.0.0", *zeilen[1:]]) + "\n")
+    os.unlink(f"{d}/wurzel.squashfs")
+    sh("mksquashfs", f"{d}/wurzel", f"{d}/wurzel.squashfs", "-comp", "lz4", "-noappend", "-quiet", "-no-progress", stdout=subprocess.DEVNULL)
+    shutil.rmtree(f"{d}/wurzel")
+    with open(f"{d}/PRUEFSUMMEN", "w", encoding="ascii") as h:
+        for n in ("vmlinuz", "initrd.img", "wurzel.squashfs"):
+            summe = sh("sha256sum", f"{d}/{n}", capture_output=True, text=True).stdout.split()[0]
+            h.write(f"{summe}  {n}  {os.path.getsize(f'{d}/{n}')}\n")
+    sh("tar", "-C", d, "--owner=0", "--group=0", "-cf", f"{d}/lea-update.tar", "PRUEFSUMMEN", "VERSION", "vmlinuz", "initrd.img", "wurzel.squashfs")
+    stick = f"{T}/stick.img"
+    with open(stick, "wb") as f:
+        f.truncate((os.path.getsize(f"{d}/lea-update.tar") // (1 << 20) + 80) << 20)
+    sh("mkfs.vfat", "-F", "32", "-n", "STICK", stick, stdout=subprocess.DEVNULL)
+    sh("mcopy", "-i", stick, f"{d}/lea-update.tar", "::/")
+    shutil.rmtree(d)
+    return stick
+
+
 def enthaelt(datei, start, laenge, texte):
     """Durchsucht einen Bereich der Platte roh, auch freie Bloecke."""
     laengster = max(len(t) for t in texte)
@@ -350,6 +419,12 @@ def main():
         pruefe("Rechter Monitor zeigt die rechte Bildhaelfte", b1 == (1920, 1080, (0, 0, 0xC0)), str(b1))
         if not pruefe("SSH mit Schluessel (lea.conf)", vm.warte_ssh()):
             raise RuntimeError("Ohne SSH sind die weiteren Pruefungen nicht moeglich")
+        kennung1 = vm.ssh(KENNUNGEN).split("\n")
+        # Nur Anschluesse, die von aussen erreichbar sind; DHCP und Uhrzeitabfrage sind keine Dienste
+        offen = "; ".join(z for z in vm.ssh("ss -H -lntup").splitlines()
+                          if not z.split()[4].startswith(("127.", "[::1]", "[::ffff:127."))
+                          and not z.split()[4].endswith((":22", ":68", ":546")) and "systemd-timesyn" not in z)
+        pruefe("Keine offenen Netzwerkdienste (ausser dem hier freigegebenen SSH)", offen == "", offen)
         bootzeiten(vm, "Legacy-BIOS, erster Start")
         print(vm.ssh("lea-info"))
         randr = vm.ssh("XDG_RUNTIME_DIR=/run/kiosk WAYLAND_DISPLAY=wayland-0 wlr-randr")
@@ -398,6 +473,8 @@ def main():
         pruefe("Browser startet nach einem Absturz von selbst neu", m is not None and m[1] == geraet)
         vm.ssh("sync")
         vm.strom_aus()
+        fremd = sorted(n for n in vm.dns_namen() if not n.endswith(FREMD_ERLAUBT))
+        pruefe("Keine Verbindung zu fremden Servern", not fremd, ", ".join(fremd), zusatz=True)
         with open(vm.serie, "rb") as f:
             pruefe("Token nicht auf der Konsole", TOKEN.encode() not in f.read())
         pruefe("Token restlos aus LEA-CONFIG geloescht (auch in freien Bloecken)",
@@ -407,7 +484,7 @@ def main():
         abschnitt = "verspaeteter-monitor"
         vm = Maschine(platte, monitor2=False)
         m = warte_anzeige(lea, vm, 120, HALB)
-        pruefe("Mit nur einem Monitor erscheint das Bild sofort", m is not None and m[1] == geraet)
+        pruefe("Nur ein Monitor am ersten Anschluss: Bild erscheint sofort und fuellt ihn", m is not None and m[1] == geraet)
         vm.warte_ssh()
         time.sleep(5)
         weg = vm.monitor(1, True)
@@ -425,6 +502,16 @@ def main():
         pruefe("MONITOR_LINKS=DVI tauscht die Monitore", b0[2] == (0, 0, 0xC0) and b1[2] == (0xC0, 0, 0), f"{b0} {b1}")
         vm.warte_ssh()
         vm.ssh("/usr/lib/lea/konfig-setzen MONITOR_LINKS DP")
+        vm.strom_aus()
+
+        # --- Betrieb mit nur einem Monitor, hier am zweiten Anschluss (DVI)
+        abschnitt = "nur-dvi"
+        vm = Maschine(platte, monitor1=False)
+        m = warte_anzeige(lea, vm, 120, HALB)
+        time.sleep(5)
+        a, b1 = lea.letzte(time.time() - 3), vm.bild(1)
+        pruefe("Nur ein Monitor am zweiten Anschluss: Fenster fuellt ihn vollstaendig",
+               m is not None and a is not None and a[3:5] == HALB and b1 == (1920, 1080, (0, 0, 0xC0)), f"{m and m[3:5]} {b1}")
         vm.strom_aus()
 
         # --- 20 harte Stromtrennungen
@@ -481,26 +568,68 @@ def main():
         if not ok:
             vm.diagnose(abschnitt)
 
-        # --- Zusatzpruefungen
+        vm.warte_ssh()
+        # --- Update auf die naechste Version, zuerst mit Stromausfall mittendrin
+        abschnitt = "update-stromausfall"
+        vm.ssh("/usr/lib/lea/konfig-setzen MONITOR_LINKS DVI")          # eine Einstellung, die erhalten bleiben muss
+        alt = vm.ssh("head -n 1 /etc/lea/version; cat /etc/machine-id; sha256sum </daten/lea/token")
+        vm.strom_aus()
+        stick = naechste_version()
+        vm = Maschine(platte, stick=stick)
+        warte_anzeige(lea, vm, 120)
+        vm.warte_ssh()
+        pruefe("USB-Stick wird angesteckt", vm.stick_anstecken())
+        ende = time.time() + 180 * F
+        while time.time() < ende and "2/4" not in vm.ssh("journalctl -b --no-pager | grep -F 2/4 | tail -n 1"):
+            time.sleep(0.5)
+        time.sleep(1)
+        vm.strom_aus()
+        vm = Maschine(platte, stick=stick)
+        m = warte_anzeige(lea, vm, 150)
+        vm.warte_ssh()
+        stand = vm.ssh("head -n 1 /etc/lea/version; cat /etc/machine-id; sha256sum </daten/lea/token")
+        pruefe("Stromausfall waehrend des Updates: altes System startet, Anmeldung bleibt",
+               m is not None and m[1] == geraet and stand == alt and len(lea.anmeldungen) == 1, stand.split("\n")[0])
+        abschnitt = "update"
+        vm.stick_anstecken()
+        ende = time.time() + 420 * F
+        neu = ""
+        while time.time() < ende and "v99.0.0" not in neu:
+            time.sleep(5)
+            try:
+                neu = vm.ssh("head -n 1 /etc/lea/version", 10)
+            except subprocess.TimeoutExpired:
+                neu = ""
+        m = lea.warte(150 * F)
+        time.sleep(30)                      # Bestaetigung des neuen Systems abwarten
+        zustand = vm.ssh("cat /etc/machine-id; sha256sum </daten/lea/token; grep -c '^MONITOR_LINKS=DVI' /daten/lea/lea.conf")
+        pruefe("Update per USB-Stick ohne Tastatur auf die naechste Version", "v99.0.0" in neu, neu)
+        pruefe("Token, Anmeldung und Einstellungen bleiben beim Update erhalten",
+               m is not None and m[1] == geraet and len(lea.anmeldungen) == 1 and zustand.split("\n") == alt.split("\n")[1:] + ["1"])
+        vm.strom_aus()
+        vm = Maschine(platte)
+        m = warte_anzeige(lea, vm, 150)
+        vm.warte_ssh()
+        pruefe("Neue Version bleibt nach dem naechsten Einschalten aktiv",
+               m is not None and "v99.0.0" in vm.ssh("head -n 1 /etc/lea/version") and "lea.slot=b" in vm.ssh("cat /proc/cmdline"))
+        vm.ssh("/usr/lib/lea/konfig-setzen MONITOR_LINKS DP")
+
+        # --- Zusatzpruefungen: haengen von fremden Servern oder von QEMU ab
         try:
-            abschnitt = "update"
-            vm.warte_ssh()
-            sh("scp", "-q", "-i", f"{T}/key", "-P", SSH_PORT, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-               "-O", UPDATE, "root@127.0.0.1:/daten/lea-update.tar", check=False)
-            print(vm.ssh("lea-update /daten/lea-update.tar 2>&1; rm -f /daten/lea-update.tar; sync", 300))
+            abschnitt = "chromium-update"
+            print(vm.ssh("/usr/lib/lea/browser-update erneuern 2>&1", 1500))
+            vm.ssh("sync")
             vm.strom_aus()
             vm = Maschine(platte)
             m = warte_anzeige(lea, vm, 150)
             vm.warte_ssh()
-            platz = vm.ssh("grep -o 'lea.slot=.' /proc/cmdline")
-            time.sleep(10)
-            vm.strom_aus()
-            vm = Maschine(platte)
-            m = warte_anzeige(lea, vm, 150)
-            vm.warte_ssh()
-            platz2 = vm.ssh("grep -o 'lea.slot=.' /proc/cmdline")
-            pruefe("Update auf den zweiten Systemplatz, Anmeldung bleibt erhalten",
-                   platz == platz2 == "lea.slot=b" and m is not None and m[1] == geraet, f"{platz} {platz2}", zusatz=True)
+            time.sleep(25)
+            stand = vm.ssh("grep -o 'lea.slot=.' /proc/cmdline; grep ^CHROMIUM= /etc/lea/version; ls /daten/lea/update-laeuft 2>/dev/null")
+            pruefe("Automatisches Chromium-Update direkt von Debian, Anmeldung bleibt erhalten",
+                   "lea.slot=a" in stand and "update-laeuft" not in stand and m is not None and m[1] == geraet,
+                   stand.replace("\n", " "), zusatz=True)
+            if "lea.slot=a" not in stand:
+                vm.diagnose(abschnitt)
             abschnitt = "erzwingen"
             vm.ssh("/usr/lib/lea/konfig-setzen MONITORE_ERZWINGEN ja")
             vm.strom_aus()
@@ -515,6 +644,35 @@ def main():
         vm.strom_aus()
         pruefe("Token am Ende weiterhin nur auf der Datenpartition",
                not enthaelt(platte, P1, P1_G, geheim) and enthaelt(platte, P3, 2877440 * 512, geheim[:1]))
+
+        # --- Zweites Geraet aus demselben Image
+        abschnitt = "zweites-geraet"
+        zweite = platte_neu("zweites")
+        abgelehnt = len(lea.abgelehnt)
+        vm = Maschine(zweite)
+        vm.warte_ssh()
+        kennung2 = vm.ssh(KENNUNGEN).split("\n")
+        pruefe("Zwei Geraete haben verschiedene Kennung, SSH-Schluessel und Rechnernamen",
+               len(kennung1) == len(kennung2) == 3 and all(kennung1) and all(kennung2) and not set(kennung1) & set(kennung2),
+               f"{kennung1[2]} / {kennung2[2]}")
+        ende = time.time() + 90 * F
+        hinweis = ""
+        while time.time() < ende and not hinweis:
+            time.sleep(2)
+            hinweis = vm.ssh("journalctl -b --no-pager | grep -o 'Hinweis auf dem Bildschirm: belegt' | head -n 1")
+        time.sleep(5)
+        vm.bild(0, "infoscreen-belegt")
+        pruefe("Zweites Geraet mit demselben Token zeigt einen verstaendlichen Hinweis", hinweis != "")
+        vm.ssh("/usr/lib/lea/konfig-setzen SSH nein")
+        vm.strom_aus()
+        abgelehnt = len(lea.abgelehnt)
+        vm = Maschine(zweite)
+        ende = time.time() + 120 * F
+        while time.time() < ende and len(lea.abgelehnt) == abgelehnt:
+            time.sleep(1)
+        time.sleep(10)
+        pruefe("SSH ist ohne Freigabe nicht erreichbar", len(lea.abgelehnt) > abgelehnt and not vm.ssh_antwortet())
+        vm.strom_aus()
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         pruefe(f"Ablauf ohne Abbruch ({abschnitt})", False, str(e))

@@ -1,0 +1,45 @@
+#!/bin/bash
+# Wird beim Anstecken eines USB-Sticks gestartet. Liegt lea-update.tar darauf, wird das
+# Update ohne Tastatur eingespielt; der Fortschritt steht gross auf dem Bildschirm.
+LEA_LIB=${LEA_LIB:-/usr/lib/lea}
+. "$LEA_LIB/gemeinsam.sh"
+einstellungen
+teil=$1
+[ "${USB_UPDATE:-ja}" = ja ] || exit 0
+[ -e "$LEA_RUN/einrichtung-noetig" ] && exit 0
+read -r eigen <"$LEA_RUN/datentraeger"
+case $teil in "$eigen"*) exit 0 ;; esac          # das ist der Datentraeger, von dem das System laeuft
+ort=$LEA_RUN/usb-$teil
+mkdir -p "$ort"
+mount -o ro,nosuid,nodev,noexec "/dev/$teil" "$ort" 2>/dev/null || exit 0
+trap 'umount "$ort" 2>/dev/null; rmdir "$ort" 2>/dev/null' EXIT
+datei=$ort/lea-update.tar
+[ -f "$datei" ] || exit 0
+summe=$(tar -xOf "$datei" --occurrence=1 PRUEFSUMMEN 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ "$summe" = "$(cat "$LEA_ZUSTAND/letztes-update" 2>/dev/null)" ]; then
+    melde "USB-Stick: dieses Update ist bereits eingespielt"
+    exit 0
+fi
+# Ein fehlerhafter Stick, der stecken bleibt, soll nicht jeden Start aufhalten
+auf=$(laufzeit)
+if [ "$summe" = "$(cat "$LEA_ZUSTAND/update-fehlgeschlagen" 2>/dev/null)" ] && [ "${auf%.*}" -lt 90 ]; then
+    melde "USB-Stick: dieses Update ist zuletzt fehlgeschlagen. Zum Wiederholen ab- und wieder anstecken"
+    exit 0
+fi
+melde "USB-Stick mit Update gefunden"
+KONSOLE=${KONSOLE:-/dev/tty3}
+exec 4>&1 >"$KONSOLE" 2>&1
+chvt 3 2>/dev/null
+printf '\033c\n\n   UPDATE VOM USB-STICK\n\n   Bitte den Strom nicht abschalten. Steckdose mit Bewegungsmelder überbrücken!\n   Fällt der Strom trotzdem aus, startet das bisherige System.\n\n'
+lea-update "$datei" 2>&1 | sed -u 's/^/   /' | tee >(cat >&4)
+if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    printf '\n   USB-Stick jetzt abziehen. Das Gerät startet in %s Sekunden neu.\n' "${WARTEZEIT:-20}"
+    sleep "${WARTEZEIT:-20}"
+    chvt 1 2>/dev/null
+    systemctl reboot
+else
+    printf '%s\n' "$summe" | sicher_schreiben "$LEA_ZUSTAND/update-fehlgeschlagen" 0644
+    printf '\n   Der Infoscreen erscheint in 60 Sekunden wieder.\n'
+    sleep "${WARTEZEIT:-60}"
+    chvt 1 2>/dev/null
+fi

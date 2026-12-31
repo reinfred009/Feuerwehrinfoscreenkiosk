@@ -1,15 +1,15 @@
 #!/bin/bash
 # Baut das Image im Container aus bau/Dockerfile (als root, mit --privileged).
-#   KOMPRESSION=lz4|zstd   VERSION=...   REPOSITORY=besitzer/name
+#   KOMPRESSION=lz4|zstd   GERAET=igel-m340c   BAU=<Baunummer>
 # Ergebnis im Ordner ausgabe/
 set -euo pipefail
 cd "$(dirname "$0")/.."
-KOMPRESSION=${KOMPRESSION:-lz4}
-VERSION=${VERSION:-$(date -u +%Y.%m.%d)}
-REPOSITORY=${REPOSITORY:-}
-SPIEGEL=${SPIEGEL:-http://deb.debian.org/debian}
-. bau/layout.env
 AUS=$PWD/ausgabe
+KOMPRESSION=${KOMPRESSION:-lz4}
+GERAET=${GERAET:-igel-m340c}
+BAU=${BAU:-lokal}
+SPIEGEL=${SPIEGEL:-http://deb.debian.org/debian}
+SICHERHEIT=${SICHERHEIT:-http://security.debian.org/debian-security}
 A=$(mktemp -d /tmp/lea-bau.XXXXXX)     # im Container, damit Rechte und Geraetedateien stimmen
 W=$A/wurzel
 I=$A/initramfs
@@ -18,7 +18,19 @@ fehler() { printf '::error::%s\n' "$*"; exit 1; }
 export MTOOLS_SKIP_CHECK=1             # mtools bemaengelt sonst die ueblichen Groessen von mkfs.vfat
 trap 'printf "::error::Abbruch in bau/bauen.sh, Zeile %s\n" "$LINENO"' ERR
 mkdir -p "$AUS"
-rm -f "${AUS:?}"/lea-* "${AUS:?}"/*.md "${AUS:?}"/SHA256SUMS.txt
+rm -f "${AUS:?}"/lea-* "${AUS:?}"/*.md "${AUS:?}"/SHA256SUMS.txt "${AUS:?}"/*.csv "${AUS:?}"/*.zip
+
+# Mit einer Kopie arbeiten und Windows-Zeilenenden entfernen, falls beim Hochladen welche
+# entstanden sind. Ausfuehrungsrechte, Verknuepfungen und leere Ordner entstehen erst hier.
+mkdir "$A/projekt"
+tar --exclude=./ausgabe --exclude=./.git -cf - . | tar -C "$A/projekt" -xf -
+cd "$A/projekt"
+find . -type f -exec sed -i 's/\r$//' {} +
+[ -d "geraete/$GERAET" ] || fehler "Geraeteprofil geraete/$GERAET fehlt"
+. bau/layout.env
+. "geraete/$GERAET/geraet.env"
+VERSION=$(head -n 1 VERSION)
+[[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fehler "Datei VERSION muss eine Nummer wie v1.0.0 enthalten"
 
 schritt "Debian 13 zusammenstellen"
 pakete=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' bau/pakete.txt | paste -sd,)
@@ -30,14 +42,18 @@ mmdebstrap --mode=root --variant=apt --architectures=amd64 --include="$pakete" \
     --dpkgopt='path-exclude=/usr/share/locale/*' \
     --dpkgopt='path-exclude=/usr/share/doc/*' \
     --dpkgopt='path-include=/usr/share/doc/*/copyright' \
+    --dpkgopt='path-exclude=/usr/lib/chromium/locales/*' \
+    --dpkgopt='path-include=/usr/lib/chromium/locales/de*' \
+    --dpkgopt='path-include=/usr/lib/chromium/locales/en-US*' \
     trixie "$W" \
     "deb $SPIEGEL trixie main non-free-firmware" \
     "deb $SPIEGEL trixie-updates main non-free-firmware" \
-    "deb http://security.debian.org/debian-security trixie-security main non-free-firmware"
+    "deb $SICHERHEIT trixie-security main non-free-firmware"
 
 KV=$(find "$W/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
 [ -s "$W/boot/vmlinuz-$KV" ] || fehler "Kernel nicht gefunden"
-for p in usr/bin/cage usr/bin/wlr-randr usr/lib/chromium/chromium usr/sbin/sshd usr/bin/loadkeys usr/sbin/mke2fs usr/sbin/e2fsck; do
+for p in usr/bin/cage usr/bin/wlr-randr usr/lib/chromium/chromium usr/sbin/sshd usr/bin/loadkeys usr/sbin/mke2fs usr/sbin/e2fsck \
+         usr/bin/mksquashfs usr/bin/apt-get usr/bin/flock usr/bin/chvt; do
     [ -x "$W/$p" ] || fehler "/$p fehlt im Image, der Paketaufbau hat sich geaendert"
 done
 SEATD=
@@ -62,11 +78,15 @@ python3 bau/beigaben.py "$W"
 install -m 0644 konfiguration/lea.conf "$W/usr/share/lea/lea.conf"
 ckbcomp -layout de -variant nodeadkeys >"$W/usr/share/lea/de.kmap"
 [ -s "$W/usr/share/lea/de.kmap" ] || fehler "Tastaturbelegung fehlt"
-mkdir -p "$W/etc/lea" "$W/daten" "$W/mnt/usb"
+mkdir -p "$W/etc/lea" "$W/daten" "$W/usr/share/doc/feuerwehrinfoscreenkiosk"
+install -m 0644 "geraete/$GERAET/geraet.env" "$W/etc/lea/geraet.env"
+install -m 0644 LICENSE "$W/usr/share/doc/feuerwehrinfoscreenkiosk/copyright"
 CHROMIUM=$(chroot "$W" dpkg-query -W -f '${Version}' chromium)
 CAGE=$(chroot "$W" dpkg-query -W -f '${Version}' cage)
-printf 'LEA-Kiosk %s\nREPOSITORY=%s\nKOMPRESSION=%s\nCHROMIUM=%s\nKERNEL=%s\n' \
-    "$VERSION" "$REPOSITORY" "$KOMPRESSION" "$CHROMIUM" "$KV" >"$W/etc/lea/version"
+printf 'LEA-Kiosk %s\nBAU=%s\nGERAET=%s\nKOMPRESSION=%s\nCHROMIUM=%s\nKERNEL=%s\n' \
+    "$VERSION" "$BAU" "$GERAET" "$KOMPRESSION" "$CHROMIUM" "$KV" >"$W/etc/lea/version"
+# Kleine Quellenliste fuer die taegliche Suche nach neuen Chromium-Versionen
+echo "deb http://security.debian.org/debian-security trixie-security main" >"$W/etc/apt/lea-sicherheit.list"
 
 schritt "System einrichten"
 chroot "$W" groupadd -g 1000 kiosk
@@ -76,11 +96,11 @@ for g in video render input; do
     chroot "$W" usermod -aG "$g" kiosk
 done
 sed -i 's/^root:[^:]*:/root:*:/' "$W/etc/shadow"
-echo lea-infoscreen >"$W/etc/hostname"
-printf '127.0.0.1 localhost lea-infoscreen\n::1 localhost\n' >"$W/etc/hosts"
+echo infoscreen >"$W/etc/hostname"      # jedes Geraet bekommt beim ersten Start einen eigenen Namen
+printf '127.0.0.1 localhost\n::1 localhost\n' >"$W/etc/hosts"
 : >"$W/etc/fstab"
 : >"$W/etc/machine-id"
-rm -f "${W:?}/var/lib/dbus/machine-id" "${W:?}"/etc/ssh/ssh_host_* "${W:?}/etc/resolv.conf"
+rm -f "${W:?}/var/lib/dbus/machine-id" "${W:?}/var/lib/systemd/random-seed" "${W:?}"/etc/ssh/ssh_host_* "${W:?}/etc/resolv.conf"
 ln -s /run/systemd/resolve/stub-resolv.conf "$W/etc/resolv.conf"
 ln -sf /usr/share/zoneinfo/Europe/Vienna "$W/etc/localtime"
 echo Europe/Vienna >"$W/etc/timezone"
@@ -88,7 +108,7 @@ echo 'LANG=C.UTF-8' >"$W/etc/default/locale"
 touch "$W/usr/lib/clock-epoch"         # Mindestuhrzeit bei leerer BIOS-Batterie
 chroot "$W" systemctl set-default multi-user.target
 DIENSTE=()
-while IFS= read -r p; do DIENSTE+=("$p"); done < <(cd system/etc/systemd/system && ls -- *.service)
+while IFS= read -r p; do DIENSTE+=("$p"); done < <(cd system/etc/systemd/system && grep -l '^\[Install\]' -- *.service)
 chroot "$W" systemctl enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service "${DIENSTE[@]}"
 chroot "$W" systemctl mask \
     apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer e2scrub_reap.service \
@@ -112,9 +132,11 @@ find "$M" -name '*.ko.xz' -print0 | xargs -0 -r -P "$(nproc)" -n 32 xz -d
 find "$M" -name '*.ko.zst' -print0 | xargs -0 -r -P "$(nproc)" -n 32 zstd -q -d --rm
 # Diese Treiber samt allen Abhaengigkeiten bleiben auf jeden Fall erhalten. Beispiel: radeon
 # braucht ueber drm_display_helper das Modul cec, das unter drivers/media liegt.
-SCHUTZ=(radeon amdgpu virtio_gpu ahci sd_mod usb_storage uas usbhid hid_generic xhci_pci ehci_pci ohci_pci
-        evdev r8169 realtek igb e1000e virtio_net virtio_pci squashfs overlay ext4 vfat nls_cp437 nls_ascii
-        nls_utf8 nls_iso8859-1 zram loop k10temp fam15h_power acpi_cpufreq button)
+read -r -a START_PFLICHT <<<"$STARTMODULE_PFLICHT"
+read -r -a START_OPTIONAL <<<"$STARTMODULE_OPTIONAL"
+SCHUTZ=("$GRAFIK_STANDARD" "$GRAFIK_ALTERNATIVE" "${START_PFLICHT[@]}" "${START_OPTIONAL[@]}" virtio_gpu ahci sd_mod usb_storage uas usbhid hid_generic xhci_pci ehci_pci ohci_pci
+        evdev igb e1000e virtio_net virtio_pci squashfs overlay ext4 vfat nls_cp437 nls_ascii
+        nls_utf8 nls_iso8859-1 zram loop exfat k10temp fam15h_power acpi_cpufreq button)
 abhaengigkeiten() { # Pfade unterhalb des Modulordners
     modprobe -d "$W" -S "$KV" --show-depends --ignore-install "$1" 2>/dev/null |
         awk '$1 == "insmod" { print $2 }' | sed "s|.*/modules/$KV/||"
@@ -122,7 +144,7 @@ abhaengigkeiten() { # Pfade unterhalb des Modulordners
 depmod -b "$W" "$KV"
 mkdir "$A/schutz"
 for m in "${SCHUTZ[@]}"; do abhaengigkeiten "$m" || :; done | sort -u >"$A/schutz.liste"
-grep -q '/radeon\.ko$' "$A/schutz.liste" || fehler "Treiber radeon nicht im Kernelpaket"
+grep -q "/$GRAFIK_STANDARD\.ko$" "$A/schutz.liste" || fehler "Grafiktreiber $GRAFIK_STANDARD nicht im Kernelpaket"
 (cd "$M" && xargs -a "$A/schutz.liste" cp --parents -t "$A/schutz")
 weg() { local p; for p in "$@"; do rm -rf "${M:?}/kernel/${p:?}"; done; }
 weg sound arch/x86/kvm net/bluetooth net/wireless net/mac80211 net/batman-adv net/ceph net/sctp net/tipc \
@@ -144,13 +166,13 @@ cp -r "$A/schutz/." "$M/"
 depmod -b "$W" "$KV"
 [ -s "$M/modules.dep" ] || fehler "modules.dep fehlt"
 
-schritt "Firmware auf Mullins und Netzwerk beschraenken"
+schritt "Firmware auf das Geraet beschraenken ($GERAET_NAME)"
 F=$W/usr/lib/firmware
 firmwareliste() { modinfo -F firmware "$(find "$M" -name "$1.ko" | head -n 1)"; }
 {
-    firmwareliste radeon | grep -iE '/(mullins_|bonaire_(uvd|vce))' || :
-    firmwareliste amdgpu | grep -iE '/mullins_' || :
-    firmwareliste r8169
+    firmwareliste radeon | grep -iE "$FIRMWARE_RADEON" || :
+    firmwareliste amdgpu | grep -iE "$FIRMWARE_AMDGPU" || :
+    for m in $FIRMWARE_NETZ; do firmwareliste "$m"; done
 } | sort -u >"$A/firmware.liste"
 mkdir "$A/firmware"
 while read -r f; do
@@ -165,17 +187,20 @@ while read -r f; do
         break
     done
 done <"$A/firmware.liste"
-for t in mullins_pfp mullins_me mullins_ce mullins_mec mullins_rlc mullins_sdma bonaire_uvd; do
-    [ -n "$(find "$A/firmware/radeon" -iname "$t.bin")" ] || fehler "Firmware $t.bin fuer radeon fehlt"
+for t in $FIRMWARE_PFLICHT; do
+    [ -n "$(find "$A/firmware/$GRAFIK_STANDARD" -iname "$t.bin")" ] || fehler "Firmware $t.bin fuer $GRAFIK_STANDARD fehlt"
 done
 rm -rf "${W:?}/usr/lib/firmware"
 mv "$A/firmware" "$F"
 
+schritt "Pakete, Lizenzen und Quellen auflisten"
+python3 bau/paketliste.py "$W" "$AUS/lea-kiosk-pakete.csv" "$AUS/lea-kiosk-lizenztexte.zip" busybox-static grub-pc-bin grub-efi-amd64-bin
+
 schritt "Dateisystem verkleinern"
-find "$W/usr/lib/chromium/locales" -type f ! -name 'de*' ! -name 'en-US*' -delete
 rm -f "${W:?}"/boot/initrd* "${W:?}"/boot/System.map* "${W:?}"/boot/config*
 leeren() { local p; for p in "$@"; do [ ! -d "$W/$p" ] || find "${W:?}/${p:?}" -mindepth 1 -delete; done; }
-leeren var/lib/apt/lists var/cache/apt var/log usr/share/doc usr/share/man usr/share/info usr/share/locale \
+find "$W/usr/share/doc" -type f ! -name copyright -delete      # Lizenztexte bleiben im Image
+leeren var/lib/apt/lists var/cache/apt var/log usr/share/man usr/share/info usr/share/locale \
     usr/share/lintian usr/share/bug
 chroot "$W" fc-cache -fs >/dev/null
 # Reihenfolge fuer das Vorablesen: Oberflaeche, Grafikbibliotheken, Browser
@@ -191,7 +216,7 @@ chroot "$W" fc-cache -fs >/dev/null
 [ "$(wc -l <"$W/usr/share/lea/vorlesen.liste")" -gt 20 ] || fehler "Vorleseliste unvollstaendig"
 
 schritt "Startsystem (initramfs)"
-mkdir -p "$I"/{bin,dev,proc,sys,run,lib/lea,lib/firmware,usr}
+mkdir -p "$I"/{bin,dev,proc,sys,run,lib/firmware,usr}
 ln -s bin "$I/sbin"
 ln -s ../lib "$I/usr/lib"
 cp /bin/busybox "$I/bin/busybox"
@@ -203,7 +228,6 @@ done
 mknod -m 600 "$I/dev/console" c 5 1
 mknod -m 666 "$I/dev/null" c 1 3
 install -m 0755 initramfs/init "$I/init"
-install -m 0644 system/usr/lib/lea/konfig.sh "$I/lib/lea/konfig.sh"
 mkdir -p "$I/lib/modules/$KV"
 modul() { # $1 Name, $2 pflicht|optional; kopiert das Modul samt Abhaengigkeiten
     if ! modprobe -d "$W" -S "$KV" --show-depends --ignore-install "$1" >"$A/modul.txt" 2>/dev/null; then
@@ -213,18 +237,21 @@ modul() { # $1 Name, $2 pflicht|optional; kopiert das Modul samt Abhaengigkeiten
     abhaengigkeiten "$1" >"$A/modul.txt"        # leer, wenn der Treiber fest im Kernel steckt
     (cd "$M" && xargs -r -a "$A/modul.txt" cp --parents -t "$I/lib/modules/$KV")
 }
-for m in ahci sd_mod squashfs overlay ext4 vfat radeon r8169; do modul "$m" pflicht; done
-for m in nls_cp437 nls_ascii nls_utf8 nls_iso8859-1 crc32c_generic crc32c-intel realtek e1000e \
+for m in ahci sd_mod squashfs overlay ext4 vfat "${START_PFLICHT[@]}"; do modul "$m" pflicht; done
+for m in "${START_OPTIONAL[@]}" nls_cp437 nls_ascii nls_utf8 nls_iso8859-1 crc32c_generic crc32c-intel e1000e \
          xhci_pci ehci_pci ohci_pci usb_storage uas; do modul "$m" optional; done
 cp "$M"/modules.builtin "$M"/modules.builtin.modinfo "$M"/modules.order "$I/lib/modules/$KV/"
 depmod -b "$I" "$KV"
 rm -f "${I:?}/lib/modules/$KV"/*.bin
 [ -s "$I/lib/modules/$KV/modules.dep" ] || fehler "modules.dep im Startsystem fehlt"
-cp -r "$F/radeon" "$I/lib/firmware/"
+cp -r "$F/$GRAFIK_STANDARD" "$I/lib/firmware/"
 [ ! -d "$F/rtl_nic" ] || cp -r "$F/rtl_nic" "$I/lib/firmware/"
 mkdir -p "$A/boot"
 (cd "$I" && find . -print0 | LC_ALL=C sort -z | cpio --quiet -0 -o -H newc) | lz4 -l -9 -q -c >"$A/boot/initrd.img"
 mv "$W/boot/vmlinuz-$KV" "$A/boot/vmlinuz"
+
+schritt "Suche nach Token, Passwoertern und privaten Schluesseln"
+python3 bau/geheimnissuche.py --system "$W" --system "$I" --projekt . || fehler "Image oder Projekt enthaelt Geheimnisse"
 
 schritt "Kompression vergleichen (lz4 und zstd)"
 bash bau/kompression-vergleich.sh "$W" "$AUS/kompression.md" || echo "Vergleich nicht moeglich, der Bau laeuft weiter"
@@ -249,7 +276,7 @@ mcopy -i "$A/p1.img" "$A/lea.conf" "$A/LIESMICH.txt" ::/
 B=$A/start
 mkdir -p "$B/boot/a" "$B/boot/b" "$B/boot/grub" "$B/EFI/BOOT"
 cp "$A/boot/vmlinuz" "$A/boot/initrd.img" "$B/boot/a/"
-cp bau/grub.cfg "$B/boot/grub/grub.cfg"
+sed "s/@KERNELPARAMETER@/$KERNELPARAMETER/" bau/grub.cfg >"$B/boot/grub/grub.cfg"
 python3 - "$B/boot/grub/grubenv" <<'EOF'
 import sys
 t = "# GRUB Environment Block\nlea_slot=a\nlea_probe=\nlea_extra=\nlea_zusatz=\n"
@@ -310,11 +337,12 @@ schritt "Dateien fuer das Release"
 g=$(stat -c %s "$AUS/lea-kiosk.zip")
 [ "$g" -lt 2147483648 ] || fehler "lea-kiosk.zip ist mit $g Byte zu gross"
 [ "$(unzip -Z1 "$AUS/lea-kiosk.zip")" = lea-kiosk.img ] || fehler "ZIP enthaelt nicht genau eine Image-Datei"
-(cd "$AUS" && sha256sum lea-kiosk.zip lea-kiosk.img lea-update.tar >SHA256SUMS.txt)
+(cd "$AUS" && sha256sum lea-kiosk.zip lea-kiosk.img lea-update.tar lea-kiosk-pakete.csv lea-kiosk-lizenztexte.zip >SHA256SUMS.txt)
 cat >"$AUS/bau.md" <<EOF
 | Bestandteil | Wert |
 |---|---|
-| Version | $VERSION |
+| Version | $VERSION (Bau $BAU) |
+| Gerät | $GERAET_NAME |
 | Chromium | $CHROMIUM |
 | Kernel | $KV |
 | cage | $CAGE |
@@ -322,6 +350,7 @@ cat >"$AUS/bau.md" <<EOF
 | ZIP | $g Byte |
 | System ($KOMPRESSION) | $(stat -c %s "$A/boot/wurzel.squashfs") Byte |
 | Startsystem | $(stat -c %s "$A/boot/initrd.img") Byte |
+| Suche nach Geheimnissen | keine Token, Passwörter oder privaten Schlüssel |
 EOF
 chmod -R a+rX "$AUS"
 cat "$AUS/bau.md"

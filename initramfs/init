@@ -15,14 +15,13 @@ hinweis() { echo "lea-start: $*" >/dev/kmsg; }
 kurz() { usleep 20000; }
 phase startsystem
 
-. /lib/lea/konfig.sh
 read -r zeile </proc/cmdline
-platz=a erzwingen= radeon_aus=nein
+platz=a erzwingen= grafik_spaeter=nein
 for w in $zeile; do
     case $w in
         lea.slot=b) platz=b ;;
         lea.erzwingen=*) erzwingen=${w#*=} ;;
-        radeon.cik_support=0) radeon_aus=ja ;;
+        lea.grafik=*) grafik_spaeter=ja ;;      # der Ausweichtreiber liegt im Hauptsystem
     esac
 done
 
@@ -32,7 +31,7 @@ pci_treiber() { # $1 = Anfang der PCI-Klasse; laedt den passenden Treiber, falls
         case $klasse in "$1"*) modprobe -q "$(cat "$d/modalias")" 2>/dev/null ;; esac
     done
 }
-grafik() { [ "$radeon_aus" = ja ] || pci_treiber 0x03; }
+grafik() { [ "$grafik_spaeter" = ja ] || pci_treiber 0x03; }
 netz() { # Verbindung sofort aushandeln lassen, das dauert bei Gigabit mehrere Sekunden
     pci_treiber 0x0200
     n=0
@@ -109,13 +108,20 @@ if ! daten || ! fehlerfrei; then
     fi
 fi
 
-# Gleichbleibende Geraetekennung (gleiche IP-Adresse vom Router) und letzte bekannte Uhrzeit
+# Eigene Kennung je Geraet, einmal erzeugt und dann gleichbleibend (gleiche IP-Adresse vom Router)
 mkdir -p /neu/daten/system/timesync
 if [ ! -s /neu/daten/system/machine-id ]; then
     tr -d '-' </proc/sys/kernel/random/uuid >/neu/daten/system/machine-id.neu
     mv /neu/daten/system/machine-id.neu /neu/daten/system/machine-id
 fi
-cat /neu/daten/system/machine-id >/neu/etc/machine-id
+read -r id </neu/daten/system/machine-id
+echo "$id" >/neu/etc/machine-id
+# Eigener Rechnername je Geraet, abgeleitet aus der Kennung
+if [ ! -s /neu/daten/system/hostname ]; then
+    rest=${id#??????}
+    echo "infoscreen-${id%"$rest"}" >/neu/daten/system/hostname
+fi
+cat /neu/daten/system/hostname >/neu/etc/hostname
 mkdir -p /neu/var/lib/systemd/timesync
 mount -o bind /neu/daten/system/timesync /neu/var/lib/systemd/timesync
 

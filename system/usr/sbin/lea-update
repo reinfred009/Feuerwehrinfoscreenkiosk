@@ -1,57 +1,57 @@
 #!/bin/bash
-# Spielt ein neues System ein, ohne Token, Profil und Einstellungen zu veraendern.
-#   lea-update                  neuestes Release aus dem eigenen GitHub-Repository
-#   lea-update <Datei|https-Adresse>
-# Geschrieben wird immer der gerade nicht benutzte Systemplatz. Startet das neue
-# System nicht, laeuft nach dem naechsten Aus- und Einschalten wieder das alte.
-. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
-abbruch() { melde "Abgebrochen: $*"; boot_aus; exit 1; }
-[ "$(id -u)" = 0 ] || abbruch "nur als root"
-repo=$(sed -n 's/^REPOSITORY=//p' /etc/lea/version)
+# Spielt ein neues System aus der Datei lea-update.tar ein. Token, Profil und
+# Einstellungen bleiben erhalten.
+#   lea-update <Datei>
+# Startet das neue System nicht, laeuft nach dem naechsten Einschalten wieder das alte.
+LEA_LIB=${LEA_LIB:-/usr/lib/lea}
+. "$LEA_LIB/update.sh"
+abbruch() { boot_aus; melde "Update abgebrochen: $*"; melde "Das bisherige System bleibt unverändert."; exit 1; }
+[ "$(id -u)" = 0 ] || abbruch "nur als root möglich"
 quelle=${1:-}
-if [ -z "$quelle" ]; then
-    [ -n "$repo" ] || abbruch "kein Repository hinterlegt, bitte Datei oder Adresse angeben"
-    quelle=https://github.com/$repo/releases/latest/download/lea-update.tar
-fi
-read -r zeile </proc/cmdline
-jetzt=${zeile##*lea.slot=}; jetzt=${jetzt%% *}
-case $jetzt in a) neu=b nr=6 ;; b) neu=a nr=5 ;; *) abbruch "Systemplatz unbekannt" ;; esac
-ziel=$(partition "$nr")
-melde "Quelle: $quelle"
-melde "Aktiv ist Platz $jetzt, geschrieben wird Platz $neu ($ziel)."
-melde "Strom waehrend des Updates nicht trennen. Steckdose mit Bewegungsmelder ueberbruecken!"
+[ -f "$quelle" ] || abbruch "Bitte die Datei lea-update.tar angeben"
+exec 9>"$LEA_RUN/update.lock"
+flock -n 9 || abbruch "Es läuft bereits ein anderes Update"
 
-strom() { case $quelle in https://*|http://*) curl -fSL --retry 3 "$quelle" ;; *) cat -- "$quelle" ;; esac; }
+arbeit=$LEA_RUN/update; rm -rf "${arbeit:?}"; mkdir -p "$arbeit"
+tar -xf "$quelle" -C "$arbeit" --occurrence=1 PRUEFSUMMEN VERSION 2>/dev/null
+[ -s "$arbeit/PRUEFSUMMEN" ] && [ -s "$arbeit/VERSION" ] || abbruch "Die Datei ist kein Update für dieses Gerät"
+name=$(head -n 1 "$arbeit/VERSION")
+geraet=$(sed -n 's/^GERAET=//p' "$arbeit/VERSION"); eigen=$(sed -n 's/^GERAET=//p' /etc/lea/version 2>/dev/null)
+[ -z "$geraet" ] || [ -z "$eigen" ] || [ "$geraet" = "$eigen" ] || abbruch "Das Update ist für ein anderes Gerät ($geraet)"
+melde "Neue Version: $name"
 
-boot_ein || abbruch "Startpartition nicht lesbar"
-mkdir -p "$LEA_BOOT/boot/$neu"
-rm -f "$LEA_BOOT/boot/$neu/"*
-arbeit=$LEA_RUN/update; rm -rf "$arbeit"; mkdir -p "$arbeit"
-# Reihenfolge im Archiv: PRUEFSUMMEN, vmlinuz, initrd.img, wurzel.squashfs
-export LEA_U_ZIEL="$ziel" LEA_U_BOOT="$LEA_BOOT/boot/$neu" LEA_U_ARBEIT="$arbeit"
-# tar ruft fuer jede Datei des Archivs dieses kurze Programm auf und reicht ihren Inhalt durch
-strom | tar -xf - --to-command='
-    case $TAR_FILENAME in
-        wurzel.squashfs) exec dd of="$LEA_U_ZIEL" bs=4M iflag=fullblock conv=fsync status=none ;;
-        vmlinuz|initrd.img) exec cat >"$LEA_U_BOOT/$TAR_FILENAME" ;;
-        PRUEFSUMMEN|VERSION) exec cat >"$LEA_U_ARBEIT/$TAR_FILENAME" ;;
-        *) exec cat >/dev/null ;;
-    esac'
-[ "${PIPESTATUS[0]}" -eq 0 ] && [ -s "$arbeit/PRUEFSUMMEN" ] || abbruch "Download oder Archiv unvollstaendig"
-sync
-echo 3 >/proc/sys/vm/drop_caches
-melde "Pruefe das geschriebene System ..."
+melde "1/4  Datei prüfen ..."
+summe_im_archiv() { tar -xOf "$quelle" --occurrence=1 "$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+soll() { awk -v f="$1" '$2 == f { print $1 }' "$arbeit/PRUEFSUMMEN"; }
+for f in vmlinuz initrd.img wurzel.squashfs; do
+    s=$(soll "$f")
+    [ -n "$s" ] && [ "$(summe_im_archiv "$f")" = "$s" ] || abbruch "Prüfsumme stimmt nicht ($f). Bitte die Datei neu herunterladen"
+done
 groesse=$(awk '$2 == "wurzel.squashfs" { print $3 }' "$arbeit/PRUEFSUMMEN")
-soll=$(awk '$2 == "wurzel.squashfs" { print $1 }' "$arbeit/PRUEFSUMMEN")
-ist=$(head -c "${groesse:-0}" "$ziel" | sha256sum | cut -d' ' -f1)
-[ -n "$soll" ] && [ "$ist" = "$soll" ] || abbruch "Pruefsumme des Systems stimmt nicht"
+platz_waehlen
+platz_groesse=$(blockdev --getsize64 "$P_ZIEL" 2>/dev/null || stat -c %s "$P_ZIEL")
+[ "$groesse" -le "$platz_groesse" ] || abbruch "Das neue System ist zu groß für diese SSD"
+
+melde "2/4  Neues System schreiben ..."
+platz_sperren || abbruch "Startvariablen nicht schreibbar"
+tar -xOf "$quelle" --occurrence=1 wurzel.squashfs | dd of="$P_ZIEL" bs=4M iflag=fullblock conv=fsync,notrunc status=none ||
+    abbruch "Schreiben fehlgeschlagen"
+boot_ein || abbruch "Startpartition nicht lesbar"
+mkdir -p "$LEA_BOOT/boot/$P_NEU"
+for f in vmlinuz initrd.img; do tar -xOf "$quelle" --occurrence=1 "$f" >"$LEA_BOOT/boot/$P_NEU/$f" || abbruch "Schreiben fehlgeschlagen"; done
+sync
+[ -w /proc/sys/vm/drop_caches ] && echo 3 >/proc/sys/vm/drop_caches
+
+melde "3/4  Geschriebene Daten prüfen ..."
+[ "$(head -c "$groesse" "$P_ZIEL" | sha256sum | cut -d' ' -f1)" = "$(soll wurzel.squashfs)" ] || abbruch "Die SSD hat die Daten nicht richtig gespeichert"
 for f in vmlinuz initrd.img; do
-    soll=$(awk -v f="$f" '$2 == f { print $1 }' "$arbeit/PRUEFSUMMEN")
-    ist=$(sha256sum "$LEA_BOOT/boot/$neu/$f" | cut -d' ' -f1)
-    [ -n "$soll" ] && [ "$ist" = "$soll" ] || abbruch "Pruefsumme von $f stimmt nicht"
+    [ "$(sha256sum "$LEA_BOOT/boot/$P_NEU/$f" | cut -d' ' -f1)" = "$(soll "$f")" ] || abbruch "Die SSD hat die Daten nicht richtig gespeichert"
 done
 boot_aus
-: >"$LEA_ZUSTAND/update-laeuft"; sync
-"$LEA_LIB/bootenv" setzen "lea_probe=$neu" || abbruch "Startvariablen nicht schreibbar"
-melde "Update auf $(head -n 1 "$arbeit/VERSION" 2>/dev/null) geschrieben. Es wird beim naechsten Start verwendet."
-rm -rf "$arbeit"
+
+melde "4/4  Für den nächsten Start vormerken ..."
+platz_freigeben "$name" || abbruch "Startvariablen nicht schreibbar"
+sha256sum "$arbeit/PRUEFSUMMEN" | cut -d' ' -f1 | sicher_schreiben "$LEA_ZUSTAND/letztes-update" 0644
+rm -f "$LEA_ZUSTAND/update-geprueft" "$LEA_ZUSTAND/update-eingespielt"    # danach gleich wieder nach Browser-Updates sehen
+rm -rf "${arbeit:?}"
+melde "Fertig. $name wird beim nächsten Start verwendet."

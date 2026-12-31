@@ -2,7 +2,7 @@
 # Verwaltet die Startvariablen, die GRUB aus /boot/grub/grubenv liest.
 #   bootenv zeigen
 #   bootenv setzen NAME=WERT ...
-#   bootenv abgleichen <erzwingen ja|nein> <radeon|amdgpu>
+#   bootenv abgleichen <erzwingen ja|nein> <Grafiktreiber>
 . "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
 NAMEN="lea_slot lea_probe lea_extra lea_zusatz"
 
@@ -30,12 +30,13 @@ ausgangsname() { # DP oder DVI -> zuletzt erkannter Name
     sed -n "s/^$1=//p" "$LEA_ZUSTAND/ausgaenge" 2>/dev/null | head -n 1
 }
 
-soll_parameter() { # $1 erzwingen, $2 Treiber
+soll_parameter() { # $1 erzwingen ja|nein, $2 Grafiktreiber
     p=
-    [ "$2" != amdgpu ] || p="radeon.cik_support=0 amdgpu.cik_support=1"
+    # lea.grafik sagt dem Startsystem, dass es den Standardtreiber nicht laden soll
+    [ "$2" != "$GRAFIK_ALTERNATIVE" ] || p="lea.grafik=$2 $KERNELPARAMETER_ALTERNATIVE"
     if [ "$1" = ja ]; then
         dp=$(ausgangsname DP); dvi=$(ausgangsname DVI)
-        dp=${dp:-DP-1}; dvi=${dvi:-DVI-I-1}
+        dp=${dp:-$NAME_DP}; dvi=${dvi:-$NAME_DVI}
         p="$p lea.erzwingen=$dp,$dvi video=$dp:1920x1080@60D video=$dvi:1920x1080@60D"
         p="$p drm.edid_firmware=$dp:edid/$dp.bin,$dvi:edid/$dvi.bin"
     fi
@@ -47,13 +48,13 @@ case ${1:-zeigen} in
     setzen) shift; boot_ein && { setzen "$@"; r=$?; boot_aus; exit $r; } ;;
     abgleichen)
         soll=$(soll_parameter "$2" "$3")
-        read -r zeile </proc/cmdline
+        read -r zeile <"${LEA_CMDLINE:-/proc/cmdline}"
         passt=nein
         if [ -n "$soll" ]; then
             case " $zeile " in *" $soll "*) passt=ja ;; esac
         else
             case " $zeile " in
-                *" lea.erzwingen="*|*" radeon.cik_support=0 "*) ;;
+                *" lea.erzwingen="*|*" lea.grafik="*) ;;
                 *) passt=ja ;;
             esac
         fi
@@ -70,5 +71,5 @@ case ${1:-zeigen} in
         umount "$LEA_DATEN" 2>/dev/null || mount -o remount,ro "$LEA_DATEN" 2>/dev/null
         sync
         reboot -ff ;;
-    *) melde "Aufruf: bootenv zeigen | setzen NAME=WERT ... | abgleichen ja|nein radeon|amdgpu"; exit 2 ;;
+    *) melde "Aufruf: bootenv zeigen | setzen NAME=WERT ... | abgleichen ja|nein TREIBER"; exit 2 ;;
 esac

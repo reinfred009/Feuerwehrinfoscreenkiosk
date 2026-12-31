@@ -1,0 +1,8 @@
+[Unit]
+Description=LEA: USB-Stick %I auf ein Update pruefen
+After=lea-vorbereitung.service lea-kiosk.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lea/usb-update %I
+TimeoutStartSec=30min

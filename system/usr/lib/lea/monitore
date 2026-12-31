@@ -15,8 +15,8 @@ karte_finden() {
 
 anschluss() { # $1 DP oder DVI -> Ausgangsname, bevorzugt ein Anschluss mit Monitor
     local fest muster m d name erster=
-    if [ "$1" = DP ]; then fest=$AUSGANG_DP muster="DP-*"
-    else fest=$AUSGANG_DVI muster="DVI-I-* DVI-D-* HDMI-A-*"; fi
+    if [ "$1" = DP ]; then fest=$AUSGANG_DP muster=$MUSTER_DP
+    else fest=$AUSGANG_DVI muster=$MUSTER_DVI; fi
     if [ -n "$fest" ]; then printf '%s' "$fest"; return; fi
     set -f
     for m in $muster; do
@@ -153,6 +153,7 @@ while :; do
     if [ "$ruhig" = ja ]; then unruhe=0; else unruhe=$((unruhe + 1)); fi
     if [ "$ruhig" = nein ] && [ "$unruhe" -lt 40 ]; then pause=0.5
     elif [ "$fehlend" = 1 ] && [ $((SECONDS - beginn)) -lt 120 ]; then pause=1
+    elif [ "$fehlend" = 1 ] && [ $((SECONDS - beginn)) -gt 600 ]; then pause=30   # vermutlich Betrieb mit nur einem Monitor
     elif [ "$fehlend" = 1 ] || [ "$ruhig" = nein ]; then pause=5
     else pause=15; fi
     # Auf ein Ereignis oder das Ende der Pause warten, danach weitere Zeilen verwerfen

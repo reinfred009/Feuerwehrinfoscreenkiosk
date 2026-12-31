@@ -14,7 +14,7 @@ ist_ja() {
 konfig_laden() { # $1 = Datei; setzt K_<NAME>, K_ANZAHL = Zahl der erkannten Eintraege
     K_BASIS_URL= K_TOKEN= K_MONITOR_LINKS= K_MONITORE_ERZWINGEN= K_IP_ADRESSE= K_IP_GATEWAY=
     K_IP_DNS= K_WARTUNG= K_SSH= K_SSH_SCHLUESSEL= K_AUSGANG_DP= K_AUSGANG_DVI=
-    K_GRAFIKTREIBER= K_ZEITSERVER= K_VORLESEN= K_ANZAHL=0
+    K_GRAFIKTREIBER= K_ZEITSERVER= K_VORLESEN= K_AUTO_UPDATE= K_USB_UPDATE= K_ANZAHL=0
     [ -r "$1" ] || return 1
     # Wagenruecklauf (Windows), Nullbytes (UTF-16) und Byte-Order-Marken entfernen
     while IFS= read -r _z || [ -n "$_z" ]; do
@@ -41,6 +41,8 @@ konfig_laden() { # $1 = Datei; setzt K_<NAME>, K_ANZAHL = Zahl der erkannten Ein
             GRAFIKTREIBER) K_GRAFIKTREIBER=$_w ;;
             ZEITSERVER) K_ZEITSERVER=$_w ;;
             VORLESEN) K_VORLESEN=$_w ;;
+            AUTO_UPDATE) K_AUTO_UPDATE=$_w ;;
+            USB_UPDATE) K_USB_UPDATE=$_w ;;
             *) continue ;;
         esac
         K_ANZAHL=$((K_ANZAHL + 1))
@@ -65,13 +67,13 @@ konfig_pruefen() {
     case $K_BASIS_URL in
         '') ;;
         *[!A-Za-z0-9._~:/?=\&%@+,-]*)
-            K_BASIS_URL=; KONFIG_FEHLER="$KONFIG_FEHLER BASIS_URL enthaelt unerlaubte Zeichen;" ;;
+            K_BASIS_URL=; KONFIG_FEHLER="$KONFIG_FEHLER BASIS_URL enthält unerlaubte Zeichen;" ;;
         https://?*|http://?*) ;;
         *) K_BASIS_URL=; KONFIG_FEHLER="$KONFIG_FEHLER BASIS_URL muss mit https:// beginnen;" ;;
     esac
     case $K_TOKEN in
         *[!A-Za-z0-9._~+/=:%@-]*)
-            K_TOKEN=; KONFIG_FEHLER="$KONFIG_FEHLER TOKEN enthaelt unerlaubte Zeichen;" ;;
+            K_TOKEN=; KONFIG_FEHLER="$KONFIG_FEHLER TOKEN enthält unerlaubte Zeichen;" ;;
     esac
     case $K_MONITOR_LINKS in
         [dD][vV][iI]) K_MONITOR_LINKS=DVI ;;
@@ -82,22 +84,27 @@ konfig_pruefen() {
     if ist_ja "$K_SSH"; then K_SSH=ja; else K_SSH=nein; fi
     if ist_ja "${K_WARTUNG:-ja}"; then K_WARTUNG=ja; else K_WARTUNG=nein; fi
     if ist_ja "${K_VORLESEN:-ja}"; then K_VORLESEN=ja; else K_VORLESEN=nein; fi
-    case $K_GRAFIKTREIBER in amdgpu) ;; *) K_GRAFIKTREIBER=radeon ;; esac
+    if ist_ja "${K_AUTO_UPDATE:-ja}"; then K_AUTO_UPDATE=ja; else K_AUTO_UPDATE=nein; fi
+    if ist_ja "${K_USB_UPDATE:-ja}"; then K_USB_UPDATE=ja; else K_USB_UPDATE=nein; fi
+    case $K_GRAFIKTREIBER in *[!a-z0-9_]*) K_GRAFIKTREIBER= ;; esac
+    if [ "$K_GRAFIKTREIBER" != "${GRAFIK_ALTERNATIVE:-}" ] || [ -z "$K_GRAFIKTREIBER" ]; then
+        K_GRAFIKTREIBER=${GRAFIK_STANDARD:-standard}
+    fi
     case $K_AUSGANG_DP in *[!A-Za-z0-9-]*) K_AUSGANG_DP= ;; esac
     case $K_AUSGANG_DVI in *[!A-Za-z0-9-]*) K_AUSGANG_DVI= ;; esac
     case $K_IP_ADRESSE in
         '') ;;
-        *[!0-9a-fA-F.:/]*) K_IP_ADRESSE=; KONFIG_FEHLER="$KONFIG_FEHLER IP_ADRESSE ungueltig;" ;;
+        *[!0-9a-fA-F.:/]*) K_IP_ADRESSE=; KONFIG_FEHLER="$KONFIG_FEHLER IP_ADRESSE ungültig;" ;;
         */*) ;;
         *) K_IP_ADRESSE=$K_IP_ADRESSE/24 ;;
     esac
-    case $K_IP_GATEWAY in *[!0-9a-fA-F.:]*) K_IP_GATEWAY=; KONFIG_FEHLER="$KONFIG_FEHLER IP_GATEWAY ungueltig;" ;; esac
-    case $K_IP_DNS in *[!0-9a-fA-F.:,\ ]*) K_IP_DNS=; KONFIG_FEHLER="$KONFIG_FEHLER IP_DNS ungueltig;" ;; esac
+    case $K_IP_GATEWAY in *[!0-9a-fA-F.:]*) K_IP_GATEWAY=; KONFIG_FEHLER="$KONFIG_FEHLER IP_GATEWAY ungültig;" ;; esac
+    case $K_IP_DNS in *[!0-9a-fA-F.:,\ ]*) K_IP_DNS=; KONFIG_FEHLER="$KONFIG_FEHLER IP_DNS ungültig;" ;; esac
     case $K_ZEITSERVER in *[!A-Za-z0-9.:\ -]*) K_ZEITSERVER= ;; esac
     case $K_SSH_SCHLUESSEL in
         '') ;;
-        *[\'\"\\]*) K_SSH_SCHLUESSEL=; KONFIG_FEHLER="$KONFIG_FEHLER SSH_SCHLUESSEL enthaelt unerlaubte Zeichen;" ;;
+        *[\'\"\\]*) K_SSH_SCHLUESSEL=; KONFIG_FEHLER="$KONFIG_FEHLER SSH_SCHLUESSEL enthält unerlaubte Zeichen;" ;;
         ssh-*|ecdsa-*|sk-*) ;;
-        *) K_SSH_SCHLUESSEL=; KONFIG_FEHLER="$KONFIG_FEHLER SSH_SCHLUESSEL ist kein oeffentlicher Schluessel;" ;;
+        *) K_SSH_SCHLUESSEL=; KONFIG_FEHLER="$KONFIG_FEHLER SSH_SCHLUESSEL ist kein öffentlicher Schlüssel;" ;;
     esac
 }

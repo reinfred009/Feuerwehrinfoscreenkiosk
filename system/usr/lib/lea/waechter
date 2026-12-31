@@ -1,8 +1,10 @@
 #!/bin/sh
 # Beobachtet die angezeigte Seite: protokolliert die Startzeit, sichert das Profil
 # nach der Anmeldung, meldet bei verlorener Sitzung neu an und startet einen
-# haengenden Browser neu. Der Token erscheint nie im Protokoll.
+# haengenden Browser neu. Probleme zeigt er mit einer verstaendlichen Seite an.
+# Token und Basis-URL erscheinen nie im Protokoll.
 . "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+. "$LEA_LIB/meldungen.sh"
 ARBEIT=$LEA_RUN/kiosk
 SEITE=${SEITE:-/usr/lib/lea/lea-seite}
 TAKT=${TAKT:-15}          # Sekunden zwischen den Pruefungen im Normalbetrieb
@@ -11,11 +13,13 @@ einstellungen
 
 abfrage() {
     printf '%s' '(()=>{const b="'"$BASIS_URL"'",h=location.href,p=location.protocol,
-t=document.body?document.body.innerText.slice(0,20000):"";let z="andere";
+t=document.body?document.body.innerText.slice(0,20000):"",n=performance.getEntriesByType("navigation")[0],
+c=n&&!document.scripts.length?n.responseStatus||0:0;let z="andere";
 if(p==="file:")z="warten";else if(p==="chrome-error:")z="fehler";
 else if(/Infoscreen bereits ge.{1,2}ffnet/i.test(t))z="belegt";
 else if(/Im Portal abgemeldet/i.test(t))z="abgemeldet";
 else if(/Token ist ung.{1,2}ltig/i.test(t))z="ungueltig";
+else if(c===404||c===410)z="adresse";else if(c>=500)z="server";
 else if(h.startsWith(b+"/login")||/\/login\/?$/.test(location.pathname))z="login";
 else if(location.origin===new URL(b).origin)z=document.readyState==="loading"?"laedt":"ok";
 const f=performance.getEntriesByName("first-contentful-paint")[0];
@@ -27,19 +31,42 @@ sekunden() { _s=$(laufzeit); printf '%s' "${_s%.*}"; }
 
 seite_oeffnen() { printf '%s' "$1" | "$SEITE" "$DEBUG_PORT" 8000 oeffne 2>/dev/null; }
 
-startdaten() { # $1 = Anmeldeadresse oder leer; liest die Warteseite beim naechsten Aufruf
+startdaten() { # $1 = Anmeldeadresse oder leer, $2 = Hinweis als JSON oder leer
     (umask 077
-     printf 'window.LEA={"ziel":"%s","anmeldung":"%s"};\n' "$BASIS_URL" "$1" >"$ARBEIT/start.js.neu"
+     printf 'window.LEA={"ziel":"%s","anmeldung":"%s","hinweis":%s};\n' "$BASIS_URL" "$1" "${2:-null}" >"$ARBEIT/start.js.neu"
      chown "$KIOSK" "$ARBEIT/start.js.neu" 2>/dev/null
      mv -f "$ARBEIT/start.js.neu" "$ARBEIT/start.js")
 }
 
-mit_token_anmelden() { # Die Warteseite uebernimmt die Anmeldung, sobald der Server erreichbar ist
-    [ -r "$LEA_ZUSTAND/token" ] || return 1
-    read -r t <"$LEA_ZUSTAND/token"
-    startdaten "$BASIS_URL/login#token=$t"
-    t=
+meldung_json() { # $1 = CODE; Ausgabe als JSON oder "null"
+    meldung "$1"
+    [ -n "$M_TITEL" ] || { printf null; return; }
+    printf '{"titel":"%s","schritte":[' "$M_TITEL"
+    _trenner=
+    printf '%s\n' "$M_SCHRITTE" | while IFS= read -r _z; do printf '%s"%s"' "$_trenner" "$_z"; _trenner=,; done
+    printf '],"neuversuch":%s}' "${NEUVERSUCH:-$M_NEUVERSUCH}"
+}
+
+warteseite() { # $1 = Hinweiscode oder leer; meldet danach mit dem gespeicherten Token neu an
+    a=
+    if [ -r "$LEA_ZUSTAND/token" ]; then
+        read -r t <"$LEA_ZUSTAND/token"
+        a="$BASIS_URL/login#token=$t"
+        t=
+    fi
+    startdaten "$a" "$([ -z "$1" ] || meldung_json "$1")"
+    a=
     seite_oeffnen "file://$ARBEIT/warten.html"
+}
+
+ursache_anzeigen() { # laeuft, solange die Warteseite steht und der Server nicht erreichbar ist
+    u=$(netzdiagnose "$BASIS_URL")
+    [ "$u" != "$ursache" ] || return 0
+    ursache=$u
+    melde "Netzwerkdiagnose: $u"
+    printf 'window.leaStatus && leaStatus(%s);\n' "$(meldung_json "$u")" >"$ARBEIT/status.js.neu"
+    chmod 0644 "$ARBEIT/status.js.neu"
+    mv -f "$ARBEIT/status.js.neu" "$ARBEIT/status.js"
 }
 
 browser_neu() {
@@ -56,16 +83,18 @@ bootzeiten_ablegen() { # hoechstens 200 Zeilen, Format: Datum;phase=Sekunden;...
 }
 
 system_bestaetigen() { # Nach einem Update den neuen Systemplatz dauerhaft uebernehmen
-    read -r zeile </proc/cmdline
-    platz=${zeile##*lea.slot=}; platz=${platz%% *}
-    case $platz in a|b) ;; *) return 0 ;; esac
-    [ -e "$LEA_ZUSTAND/update-laeuft" ] || return 0
-    "$LEA_LIB/bootenv" setzen "lea_slot=$platz" lea_probe= && rm -f "$LEA_ZUSTAND/update-laeuft"
-    melde "Systemplatz $platz bestaetigt"
+    [ -r "$LEA_ZUSTAND/update-laeuft" ] || return 0
+    ziel=$(sed -n 's/^ziel=//p' "$LEA_ZUSTAND/update-laeuft")
+    [ "$ziel" = "$(systemplatz)" ] || return 0
+    if "$LEA_LIB/bootenv" setzen "lea_slot=$ziel" lea_probe=; then
+        rm -f "$LEA_ZUSTAND/update-laeuft"
+        melde "Update bestaetigt, Systemplatz $ziel wird ab jetzt verwendet"
+    fi
 }
 
 letzter= ok_seit= login_seit= stumm=0 gesehen=nein sichtbar=nein bestaetigt=nein
 wiederhergestellt=nein token_versuche=0 naechste_sicherung=0 fehler_seit=
+ursache= problem_seit= stabil_seit= stabil_start= naechste_diagnose=0
 while :; do
     antwort=$(abfrage); code=$?
     jetzt=$(sekunden)
@@ -95,12 +124,33 @@ EOF
         [ "$letzter" != "" ] || phase browser_antwortet
         letzter=$zustand
     fi
-    if [ "$bestaetigt" = nein ]; then bestaetigt=ja; system_bestaetigen; fi
+    # Ein neues System gilt als brauchbar, wenn derselbe Browser 20 Sekunden lang antwortet
+    if [ "$bestaetigt" = nein ]; then
+        read -r seit <"$ARBEIT/browser-seit" 2>/dev/null || seit=0
+        if [ "$seit" != "$stabil_start" ]; then stabil_start=$seit stabil_seit=$jetzt; fi
+        if [ $((jetzt - stabil_seit)) -ge "${BESTAETIGEN:-20}" ]; then bestaetigt=ja; system_bestaetigen; fi
+    fi
 
     [ "$zustand" = ok ] || ok_seit=
     [ "$zustand" = login ] || login_seit=
     [ "$zustand" = fehler ] || fehler_seit=
+    case $zustand in belegt|ungueltig|adresse|server) ;; *) problem_seit= ;; esac
+    if [ "$zustand" != warten ] && [ -n "$ursache" ]; then ursache=; rm -f "$ARBEIT/status.js"; fi
     case $zustand in
+        warten)
+            seit=0; [ ! -r "$ARBEIT/browser-seit" ] || read -r seit <"$ARBEIT/browser-seit"
+            if [ $((jetzt - seit)) -ge "${DIAGNOSE_AB:-12}" ] && [ "$jetzt" -ge "$naechste_diagnose" ]; then
+                ursache_anzeigen
+                naechste_diagnose=$(($(sekunden) + 8))
+            fi ;;
+        belegt|ungueltig|adresse|server)
+            # Die Meldung von LEA kurz stehen lassen, dann erklaeren, was zu tun ist
+            problem_seit=${problem_seit:-$jetzt}
+            if [ $((jetzt - problem_seit)) -ge 8 ]; then
+                problem_seit=
+                melde "Hinweis auf dem Bildschirm: $zustand"
+                warteseite "$zustand"
+            fi ;;
         ok)
             ok_seit=${ok_seit:-$jetzt}
             if [ "$sichtbar" = nein ] && [ "${alter:--1}" -ge 0 ]; then
@@ -138,14 +188,19 @@ EOF
                 elif [ "$token_versuche" -lt 3 ]; then
                     token_versuche=$((token_versuche + 1))
                     melde "Melde mit dem gespeicherten Token an (Versuch $token_versuche)"
-                    mit_token_anmelden
+                    warteseite ""
                 fi
             fi ;;
         fehler)
             fehler_seit=${fehler_seit:-$jetzt}
             if [ $((jetzt - fehler_seit)) -ge 5 ]; then
                 fehler_seit=
-                seite_oeffnen "file://$ARBEIT/warten.html"
+                # Leere Fehlerantworten zeigt der Browser als eigene Seite: Ursache selbst feststellen
+                u=$(netzdiagnose "$BASIS_URL")
+                case $u in
+                    adresse) melde "Hinweis auf dem Bildschirm: $u"; warteseite "$u" ;;
+                    *) seite_oeffnen "file://$ARBEIT/warten.html" ;;
+                esac
             fi ;;
     esac
     if [ "$jetzt" -lt 600 ] && { [ "$sichtbar" = nein ] || [ ! -e "$LEA_ZUSTAND/angemeldet" ]; }; then sleep 1

@@ -32,6 +32,8 @@ procps
 iproute2
 iputils-ping
 e2fsprogs
+squashfs-tools
+diffutils
 dosfstools
 util-linux
 mount

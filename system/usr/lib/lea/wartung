@@ -10,15 +10,16 @@ while :; do
 
   LEA-Infoscreen: Wartung            zurueck zum Bild: Strg+Alt+F1
 
-   1  Geraete- und Monitorinformationen (lea-info)
+   1  Geraete- und Monitorinformationen
    2  EDID beider Monitore speichern
    3  Monitore links/rechts tauschen     (jetzt links: $MONITOR_LINKS)
    4  Ausgaenge erzwingen umschalten     (jetzt: $MONITORE_ERZWINGEN)
    5  Basis-URL und Token neu eingeben
    6  Protokoll dieses Starts ansehen
    7  Startzeiten ansehen
-   8  System und Chromium aktualisieren (Internet)
-   9  System und Chromium aktualisieren (USB-Stick)
+   8  Browser jetzt aktualisieren           (automatisch: $AUTO_UPDATE)
+   9  System-Update vom USB-Stick einspielen
+   b  Bericht fuer eine Fehlermeldung speichern
    s  Eingabezeile (root)
    n  Neu starten
 
@@ -47,17 +48,19 @@ EOF
            esac ;;
         6) journalctl -b --no-pager -o short-monotonic | less -R +G ;;
         7) less "$LEA_DATEN/protokoll/bootzeiten.csv" ;;
-        8) lea-update; pause ;;
-        9) mkdir -p /mnt/usb; gefunden=
-           for p in /dev/sd[a-z][0-9]; do
-               [ "${p%[0-9]}" != "/dev/$(cat "$LEA_RUN/datentraeger")" ] || continue
-               mount -o ro "$p" /mnt/usb 2>/dev/null || continue
-               [ -f /mnt/usb/lea-update.tar ] && { gefunden=ja; lea-update /mnt/usb/lea-update.tar; }
-               umount /mnt/usb
+        8) "$LEA_LIB/browser-update" jetzt; pause ;;
+        9) gefunden=
+           for p in /dev/sd[a-z][0-9] /dev/sd[a-z]; do
+               read -r eigen <"$LEA_RUN/datentraeger"
+               case ${p#/dev/} in "$eigen"*) continue ;; esac
+               [ -b "$p" ] && mkdir -p "$LEA_RUN/stick" && mount -o ro "$p" "$LEA_RUN/stick" 2>/dev/null || continue
+               [ -f "$LEA_RUN/stick/lea-update.tar" ] && { gefunden=ja; lea-update "$LEA_RUN/stick/lea-update.tar"; }
+               umount "$LEA_RUN/stick"
                [ -z "$gefunden" ] || break
            done
            [ -n "$gefunden" ] || echo "  Kein USB-Stick mit der Datei lea-update.tar gefunden."
            pause ;;
+        b) lea-info --bericht; pause ;;
         s) echo "  Mit \"exit\" zurueck zum Menue."; bash -l ;;
         n) systemctl reboot ;;
     esac

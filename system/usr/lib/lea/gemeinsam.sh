@@ -10,6 +10,7 @@ LEA_BOOT=$LEA_RUN/boot
 KIOSK=${KIOSK:-kiosk}
 DEBUG_PORT=${DEBUG_PORT:-9222}
 . "$LEA_LIB/konfig.sh"
+. "${LEA_GERAET:-/etc/lea/geraet.env}"
 
 melde() { printf '%s\n' "$*"; }
 
@@ -28,6 +29,11 @@ sicher_schreiben() { # $1 Ziel, $2 Rechte, $3 Besitzer
     sync "$_t" 2>/dev/null || sync
     mv -f "$_t" "$1"
     sync "$(dirname "$1")" 2>/dev/null || sync
+}
+
+systemplatz() { # a oder b, laut Kernelparameter
+    read -r _z <"${LEA_CMDLINE:-/proc/cmdline}"
+    case " $_z " in *" lea.slot=b "*) printf b ;; *) printf a ;; esac
 }
 
 partition() { # $1 = Nummer -> /dev/...

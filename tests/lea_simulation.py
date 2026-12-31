@@ -85,6 +85,7 @@ class Lea:
 
         self.server = ThreadingHTTPServer((adresse, port), Anfrage)
         self.server.daemon_threads = True
+        self.server.handle_error = lambda *a: None      # abgebrochene Verbindungen gehoeren zum Test
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def verarbeite(self, was, d):

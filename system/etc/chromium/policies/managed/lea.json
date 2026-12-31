@@ -1,19 +1,27 @@
 {
+  "AlternateErrorPagesEnabled": false,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
   "BackgroundModeEnabled": false,
   "BookmarkBarEnabled": false,
+  "BrowserNetworkTimeQueriesEnabled": false,
   "BrowserSignin": 0,
+  "ChromeVariations": 2,
   "ComponentUpdatesEnabled": false,
   "DefaultBrowserSettingEnabled": false,
   "DefaultGeolocationSetting": 2,
   "DefaultNotificationsSetting": 2,
   "DefaultSearchProviderEnabled": false,
+  "DomainReliabilityAllowed": false,
   "HttpsUpgradesEnabled": false,
   "MetricsReportingEnabled": false,
   "PasswordManagerEnabled": false,
   "PrintingEnabled": false,
   "PromotionsEnabled": false,
+  "SafeBrowsingProtectionLevel": 0,
+  "SearchSuggestEnabled": false,
+  "SpellcheckEnabled": false,
   "SyncDisabled": true,
-  "TranslateEnabled": false
+  "TranslateEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false
 }

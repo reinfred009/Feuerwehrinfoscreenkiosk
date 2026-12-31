@@ -72,7 +72,7 @@ elif [ "${fat_erneuern:-nein}" = ja ] && fat_ein; then
 fi
 rm -f "$ROH"
 
-# Geprüfte Einstellungen fuer die anderen Dienste (ohne Token)
+# Gepruefte Einstellungen fuer die anderen Dienste (ohne Token)
 cat >"$LEA_RUN/einstellungen.sh" <<EOF
 BASIS_URL='$K_BASIS_URL'
 MONITOR_LINKS='$K_MONITOR_LINKS'
@@ -81,6 +81,8 @@ AUSGANG_DP='$K_AUSGANG_DP'
 AUSGANG_DVI='$K_AUSGANG_DVI'
 GRAFIKTREIBER='$K_GRAFIKTREIBER'
 VORLESEN='$K_VORLESEN'
+AUTO_UPDATE='$K_AUTO_UPDATE'
+USB_UPDATE='$K_USB_UPDATE'
 KONFIG_FEHLER='$KONFIG_FEHLER'
 EOF
 

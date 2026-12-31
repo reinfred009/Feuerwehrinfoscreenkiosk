@@ -38,7 +38,7 @@ while [ ! -S /run/seatd.sock ] && [ "$n" -lt 500 ]; do n=$((n + 1)); sleep 0.02;
 # Grafikkarten und wenn cage mit der echten Grafikkarte mehrfach gescheitert ist.
 fehler=0; [ ! -r "$LEA_RUN/kiosk/cage-fehler" ] || read -r fehler <"$LEA_RUN/kiosk/cage-fehler"
 export LEA_SOFTWARE=nein
-case $treiber in radeon|amdgpu) ;; *) LEA_SOFTWARE=ja ;; esac
+case $treiber in "$GRAFIK_STANDARD"|"$GRAFIK_ALTERNATIVE") ;; *) LEA_SOFTWARE=ja ;; esac
 [ "$fehler" -lt 3 ] || LEA_SOFTWARE=ja
 [ "$LEA_SOFTWARE" = nein ] || export WLR_RENDERER=pixman
 printf '%s %s %s\n' "$karte" "$treiber" "$LEA_SOFTWARE" >"$LEA_RUN/kiosk/grafik"

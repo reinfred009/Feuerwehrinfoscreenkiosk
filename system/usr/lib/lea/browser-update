@@ -1,0 +1,204 @@
+#!/bin/bash
+# Haelt Chromium automatisch aktuell. Die Pakete kommen direkt von den Debian-Servern und
+# sind von Debian signiert; eine Verbindung zu Servern dieses Projekts gibt es nicht.
+#
+# Ablauf: neue Version suchen -> Pakete laden (wird nach einem Stromausfall fortgesetzt) ->
+# auf einer Arbeitskopie des laufenden Systems einspielen -> Ergebnis in den freien
+# Systemplatz schreiben und vergleichen -> beim naechsten Start zur Probe verwenden.
+#   browser-update dienst      laeuft dauerhaft im Hintergrund (lea-browser-update.service)
+#   browser-update jetzt       sofort pruefen und einspielen
+#   browser-update erneuern    vorhandene Version neu einspielen (zum Testen des Ablaufs)
+LEA_LIB=${LEA_LIB:-/usr/lib/lea}
+. "$LEA_LIB/update.sh"
+einstellungen
+B=$LEA_DATEN/aktualisierung            # Arbeitsbereich auf der Datenpartition
+NEU=$LEA_RUN/neu BASIS=$LEA_RUN/basis PRUEF=$LEA_RUN/pruefung
+VERSION_DATEI=${VERSION_DATEI:-/etc/lea/version}
+PAKETE="chromium chromium-common chromium-sandbox chromium-l10n"
+PLATZBEDARF_KB=${PLATZBEDARF_KB:-800000}
+ABSTAND_TAGE=${ABSTAND_TAGE:-6}        # hoechstens etwa ein Update pro Woche, schont die SSD
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+
+eingehaengt() { mountpoint -q "$1"; }
+
+aufraeumen() {
+    for m in "$NEU/var/cache/apt/archives" "$NEU/var/lib/apt/lists" "$NEU/dev" "$NEU/proc" "$NEU/run" "$NEU/tmp" "$PRUEF" "$NEU" "$BASIS"; do
+        eingehaengt "$m" && umount "$m"
+    done
+    eingehaengt "$NEU" || eingehaengt "$BASIS" || rm -rf "${B:?}/oben" "${B:?}/arbeit"
+}
+
+im_neuen() { chroot "$NEU" "$@"; }
+apt_get() { im_neuen apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::Languages=none -o APT::Install-Recommends=false "$@"; }
+NUR_SICHERHEIT=(-o Dir::Etc::sourcelist=/etc/apt/lea-sicherheit.list -o Dir::Etc::sourceparts=-)
+
+arbeitskopie() { # schreibbare Sicht auf das laufende System; Reste eines Abbruchs werden verworfen
+    rm -rf "${B:?}/oben" "${B:?}/arbeit"
+    mkdir -p "$B/oben" "$B/arbeit" "$B/pakete/partial" "$B/listen/partial" "$NEU" "$BASIS" "$PRUEF"
+    mount -t "${BASIS_TYP:-squashfs}" -o ro "$(partition "$([ "$P_JETZT" = a ] && echo 5 || echo 6)")" "$BASIS" || return 1
+    mount -t overlay -o "lowerdir=$BASIS,upperdir=$B/oben,workdir=$B/arbeit" lea-neu "$NEU" || return 1
+    mount --bind /dev "$NEU/dev" && mount -t proc proc "$NEU/proc" &&
+        mount -t tmpfs -o size=16m tmpfs "$NEU/run" && mount -t tmpfs -o size=128m,mode=1777 tmpfs "$NEU/tmp" || return 1
+    mkdir -p "$NEU/run/systemd/resolve"
+    cp /etc/resolv.conf "$NEU/run/systemd/resolve/stub-resolv.conf"
+    mount --bind "$B/pakete" "$NEU/var/cache/apt/archives" && mount --bind "$B/listen" "$NEU/var/lib/apt/lists" || return 1
+    printf '#!/bin/sh\nexit 101\n' >"$NEU/usr/sbin/policy-rc.d"; chmod 0755 "$NEU/usr/sbin/policy-rc.d"
+}
+
+neue_version() { # $1 = 1: alle Quellen verwenden; gibt die einzuspielende Chromium-Version aus
+    local quellen=("${NUR_SICHERHEIT[@]}"); [ "${1:-0}" = 0 ] || quellen=()
+    apt_get "${quellen[@]}" -s --no-remove install --only-upgrade $PAKETE 2>/dev/null |
+        sed -n 's/^Inst chromium \[[^]]*\] (\([^ ]*\) .*/\1/p' | head -n 1
+}
+
+einspielen() { # $1 = suchen | erneuern
+    platz_waehlen
+    [ ! -e "$MERKER" ] || { melde "Es wartet bereits ein Update auf den naechsten Start"; return 0; }
+    frei=$(df --output=avail -k "$LEA_DATEN" | tail -n 1)
+    if [ "$frei" -lt "$PLATZBEDARF_KB" ]; then
+        rm -rf "${B:?}/oben" "${B:?}/arbeit" "${B:?}/pakete"
+        frei=$(df --output=avail -k "$LEA_DATEN" | tail -n 1)
+        [ "$frei" -ge "$PLATZBEDARF_KB" ] || { melde "Zu wenig Platz fuer ein Update ($((frei / 1024)) MB frei)"; return 1; }
+    fi
+    arbeitskopie || { melde "Arbeitskopie nicht moeglich"; return 1; }
+
+    # Zuerst nur die kleine Liste der Sicherheitsupdates laden
+    quellen=("${NUR_SICHERHEIT[@]}")
+    apt_get "${quellen[@]}" update >/dev/null 2>"$LEA_RUN/apt-fehler" || { melde "Debian-Server nicht erreichbar oder Signatur ungueltig: $(tail -n 1 "$LEA_RUN/apt-fehler" | cut -c1-160)"; return 1; }
+    befehl=(--only-upgrade install)
+    if [ "$1" = erneuern ]; then
+        befehl=(--reinstall --only-upgrade install)
+        quellen=(); apt_get update >/dev/null 2>&1 || return 1
+        version=$(im_neuen dpkg-query -W -f '${Version}' chromium)
+        apt_get -s install --only-upgrade $PAKETE | grep -q '^Inst chromium ' && version=$(neue_version 1)
+    else
+        version=$(neue_version 0)
+        if [ -z "$version" ]; then
+            im_neuen apt-cache "${quellen[@]}" policy chromium >"$LEA_RUN/chromium-stand" 2>/dev/null
+            ist=$(sed -n 's/^ *Installed: //p' "$LEA_RUN/chromium-stand"); soll=$(sed -n 's/^ *Candidate: //p' "$LEA_RUN/chromium-stand")
+            if [ "$ist" = "$soll" ]; then
+                melde "Chromium ist aktuell ($ist)"
+                date +%s | sicher_schreiben "$LEA_ZUSTAND/update-geprueft" 0644
+                return 0
+            fi
+            # Die neue Version braucht zusaetzliche Pakete: vollstaendige Listen laden
+            quellen=(); apt_get update >/dev/null 2>&1 || return 1
+            version=$(neue_version 1)
+            [ -n "$version" ] || { melde "Chromium $soll passt nicht zu diesem System, bitte ein System-Update per USB-Stick einspielen"; date +%s | sicher_schreiben "$LEA_ZUSTAND/update-geprueft" 0644; return 1; }
+        fi
+        if [ "Chromium $version" = "$(cat "$LEA_ZUSTAND/update-gesperrt" 2>/dev/null)" ]; then
+            melde "Chromium $version hat sich auf diesem Geraet nicht bewaehrt und wird uebersprungen"
+            date +%s | sicher_schreiben "$LEA_ZUSTAND/update-geprueft" 0644
+            return 0
+        fi
+    fi
+
+    melde "Lade Chromium $version"
+    apt_get "${quellen[@]}" -y --no-remove --download-only "${befehl[@]}" $PAKETE >/dev/null 2>"$LEA_RUN/apt-fehler" ||
+        { melde "Download unterbrochen, wird spaeter fortgesetzt"; return 1; }
+    sync
+    melde "Spiele Chromium $version in die Arbeitskopie ein"
+    apt_get "${quellen[@]}" -y --no-remove --no-download -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io \
+        "${befehl[@]}" $PAKETE >"$LEA_RUN/apt-ausgabe" 2>&1 || { melde "Einspielen fehlgeschlagen: $(tail -n 1 "$LEA_RUN/apt-ausgabe" | cut -c1-160)"; return 1; }
+    ist=$(im_neuen dpkg-query -W -f '${Version}' chromium)
+    [ "$ist" = "$version" ] || { melde "Unerwartete Version $ist"; return 1; }
+    # Probelauf: findet der neue Browser alle Bibliotheken?
+    im_neuen "${BROWSER_PFAD:-/usr/lib/chromium/chromium}" --version 2>/dev/null | grep -qF "${version%%-*}" ||
+        { melde "Chromium $version startet auf diesem System nicht"; return 1; }
+    sed -i "s/^CHROMIUM=.*/CHROMIUM=$version/" "$NEU/etc/lea/version"
+
+    # Einhaengungen loesen, damit nur das System selbst uebernommen wird
+    rm -f "$NEU/usr/sbin/policy-rc.d" "$NEU"/var/cache/apt/*.bin "$NEU"/var/log/apt/* "$NEU/var/log/dpkg.log"
+    for m in "$NEU/var/cache/apt/archives" "$NEU/var/lib/apt/lists" "$NEU/dev" "$NEU/proc" "$NEU/run" "$NEU/tmp"; do
+        umount "$m" || { melde "$m laesst sich nicht loesen"; return 1; }
+    done
+
+    melde "Schreibe das neue System in Platz $P_NEU"
+    platz_sperren || return 1
+    schreiben || { melde "Schreiben fehlgeschlagen"; return 1; }
+    sync; [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches
+    mount -t "${BASIS_TYP:-squashfs}" -o ro "$P_ZIEL" "$PRUEF" || { melde "Neues System nicht lesbar"; return 1; }
+    [ "$(fingerabdruck "$NEU")" = "$(fingerabdruck "$PRUEF")" ] || { melde "Die SSD hat das neue System nicht richtig gespeichert"; return 1; }
+    umount "$PRUEF"
+    boot_ein || return 1
+    mkdir -p "$LEA_BOOT/boot/$P_NEU"
+    r=0
+    for f in vmlinuz initrd.img; do
+        cp "$LEA_BOOT/boot/$P_JETZT/$f" "$LEA_BOOT/boot/$P_NEU/$f" && sync && cmp -s "$LEA_BOOT/boot/$P_JETZT/$f" "$LEA_BOOT/boot/$P_NEU/$f" || r=1
+    done
+    boot_aus
+    [ "$r" = 0 ] || { melde "Startdateien nicht schreibbar"; return 1; }
+    platz_freigeben "Chromium $version" || return 1
+    date +%s | sicher_schreiben "$LEA_ZUSTAND/update-geprueft" 0644
+    date +%s | sicher_schreiben "$LEA_ZUSTAND/update-eingespielt" 0644
+    rm -f "$B/versuche" "$B"/pakete/*.deb
+    melde "Chromium $version ist bereit und wird beim naechsten Start verwendet"
+}
+
+fingerabdruck() { # Namen, Rechte, Besitzer, Verweise und Inhalt aller Dateien
+    (cd "$1" && {
+        find . -type d -printf '%P|%m|%U|%G\n' | LC_ALL=C sort
+        find . ! -type d -printf '%P|%y|%m|%U|%G|%l\n' | LC_ALL=C sort
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum
+    }) 2>&1 | md5sum
+}
+
+schreiben() { # beim ersten Versuch staerker komprimieren, nach einem Abbruch schneller
+    n=0; [ ! -r "$B/versuche" ] || read -r n <"$B/versuche"
+    echo $((n + 1)) >"$B/versuche"
+    k=$(sed -n 's/^KOMPRESSION=//p' "$VERSION_DATEI")
+    opt=(-comp "${k:-lz4}")
+    case ${k:-lz4} in
+        lz4) [ "$n" -gt 0 ] || opt+=(-Xhc) ;;
+        zstd) opt+=(-Xcompression-level 6) ;;
+    esac
+    mksquashfs "$NEU" "$P_ZIEL" "${opt[@]}" -b 131072 -noappend -no-progress -quiet -processors 2 -mem 96M >/dev/null
+}
+
+aktualisieren() {
+    exec 9>"$LEA_RUN/update.lock"
+    flock -n 9 || { melde "Es laeuft bereits ein anderes Update"; return 1; }
+    trap aufraeumen EXIT
+    aufraeumen
+    einspielen "$1"; r=$?
+    aufraeumen
+    flock -u 9
+    return $r
+}
+
+alter_tage() { # Alter eines Zeitstempels in Tagen, 9999 wenn nicht vorhanden
+    local t=0; [ ! -r "$1" ] || read -r t <"$1"
+    echo $((($(date +%s) - t) / 86400))
+}
+
+dienst() {
+    # Nicht beim Start stoeren: erst arbeiten, wenn der Infoscreen einige Minuten laeuft
+    sleep "${STARTPAUSE:-30}"
+    probe_wiederholen
+    sleep $((${STARTPAUSE:-30} * 5))
+    while :; do
+        einstellungen
+        if [ "$AUTO_UPDATE" = ja ] && [ -e /run/systemd/timesync/synchronized ] && [ -e "$LEA_ZUSTAND/angemeldet" ] &&
+           [ ! -e "$MERKER" ] && [ "$(alter_tage "$LEA_ZUSTAND/update-geprueft")" -ge 1 ] &&
+           [ "$(alter_tage "$LEA_ZUSTAND/update-eingespielt")" -ge "$ABSTAND_TAGE" ]; then
+            (aktualisieren suchen)
+        fi
+        # Laeuft das Geraet durch, wird ein fertiges Update nachts mit einem Neustart uebernommen
+        read -r up _ </proc/uptime
+        if [ "$AUTO_UPDATE" = ja ] && [ -e "$MERKER" ] && [ "${up%.*}" -gt 21600 ] && [ "$(date +%H)" = 04 ]; then
+            z=$(sed -n 's/^ziel=//p' "$MERKER")
+            if [ "$z" != "$(systemplatz)" ]; then
+                melde "Neustart in der Nacht, um das Update zu uebernehmen"
+                systemctl reboot; sleep 600
+            fi
+        fi
+        sleep 900
+    done
+}
+
+case ${1:-} in
+    dienst) dienst ;;
+    jetzt) aktualisieren suchen ;;
+    erneuern) aktualisieren erneuern ;;
+    *) melde "Aufruf: browser-update jetzt|erneuern|dienst"; exit 2 ;;
+esac

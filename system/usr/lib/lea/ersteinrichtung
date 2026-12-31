@@ -1,6 +1,7 @@
 #!/bin/bash
 # Fragt Basis-URL und Token per Tastatur ab, wenn sie in lea.conf fehlen.
 . "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+. "$LEA_LIB/meldungen.sh"
 einstellungen
 loadkeys -q /usr/share/lea/de.kmap 2>/dev/null
 printf '\033c\033[?25h'
@@ -12,7 +13,7 @@ cat <<'EOF'
 
    Beide Angaben stehen im LEA-Portal beim Infoscreen:
      Basis-URL   in der Kopfkarte der Bearbeitungsansicht
-     Token       unter Geraet > Zugang
+     Token       unter Gerät > Zugang
 
    Tipp: Einfacher ist es, die SSD an einen PC anzustecken und die
    Angaben in die Datei lea.conf auf "LEA-CONFIG" einzutragen.
@@ -39,18 +40,22 @@ while :; do
         [ -z "$KONFIG_FEHLER" ] || printf '   %s\n' "$KONFIG_FEHLER"
         KONFIG_FEHLER=
     done
-    printf '\n   Pruefe die Adresse ...\n'
-    gefunden=nein
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        if curl -sS -o /dev/null --max-time 10 "$K_BASIS_URL/login" 2>"$LEA_RUN/curl-fehler"; then gefunden=ja; break; fi
-        sleep 2
+    printf '\n   Prüfe Netzwerk und Adresse ...\n'
+    # Beim Einschalten kann das Netzwerk noch einige Sekunden brauchen
+    for _ in 1 2 3 4 5 6 7 8; do
+        ergebnis=$(netzdiagnose "$K_BASIS_URL")
+        case $ergebnis in ok|name|adresse) break ;; esac
+        sleep 3
     done
-    if [ "$gefunden" = ja ]; then
-        printf '   Die Adresse ist erreichbar.\n\n'
+    if [ "$ergebnis" = ok ]; then
+        printf '   Netzwerk und Adresse sind in Ordnung.\n\n'
         break
     fi
-    printf '   Die Adresse ist nicht erreichbar: %s\n' "$(tail -n 1 "$LEA_RUN/curl-fehler" | cut -c1-120)"
-    read -r -p '   Trotzdem uebernehmen? (j/n) ' antwort
+    meldung "$ergebnis"
+    printf '\n   %s\n' "$M_TITEL"
+    printf '%s\n' "$M_SCHRITTE" | sed 's/^/     - /'
+    printf '\n'
+    read -r -p '   Eingaben trotzdem übernehmen? (j/n) ' antwort
     case $antwort in j*|J*) break ;; esac
     url=$K_BASIS_URL; token=$K_TOKEN
     K_BASIS_URL=; K_TOKEN=
@@ -59,6 +64,6 @@ printf '%s\n' "$K_TOKEN" | sicher_schreiben "$LEA_ZUSTAND/token" 0600 "$KIOSK:$K
 printf '%s\n' "$K_BASIS_URL" | sicher_schreiben "$LEA_ZUSTAND/basis_url" 0644
 "$LEA_LIB/konfig-setzen" BASIS_URL "$K_BASIS_URL"
 printf "BASIS_URL='%s'\n" "$K_BASIS_URL" >>"$LEA_RUN/einstellungen.sh"
-rm -f "$LEA_RUN/einrichtung-noetig" "$LEA_RUN/curl-fehler"
+rm -f "$LEA_RUN/einrichtung-noetig"
 printf '\033c   Einrichtung gespeichert. Der Infoscreen startet ...\n'
 exit 0
