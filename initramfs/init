@@ -146,6 +146,14 @@ if [ -n "$erzwingen" ]; then
     grafik &
 fi
 
+# Zu dieser Grafikkarte passen zwei Treiber. Den nicht gewaehlten sperren: Er wuerde nur
+# mitgeladen und haelt den Start auf langsamen Geraeten sekundenlang auf.
+if [ "$grafik_spaeter" = nein ]; then
+    mkdir -p /run/modprobe.d
+    (GRAFIK_ALTERNATIVE=; . /unten/etc/lea/geraet.env
+     [ -z "$GRAFIK_ALTERNATIVE" ] || echo "blacklist $GRAFIK_ALTERNATIVE" >/run/modprobe.d/lea.conf)
+fi
+
 phase wurzel_bereit
 for m in dev proc sys run; do mount -o move "/$m" "/neu/$m"; done
 exec switch_root /neu /sbin/init

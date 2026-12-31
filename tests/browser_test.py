@@ -60,6 +60,7 @@ def einrichten():
     shutil.copy(f"{PROJEKT}/geraete/igel-m340c/geraet.env", "/etc/lea/")
     chromium_version("100.0.0.0")
     shutil.copy(f"{PROJEKT}/system/usr/share/lea/warten.html", "/usr/share/lea/")
+    shutil.copytree(f"{PROJEKT}/system/usr/share/lea/cookies", "/usr/share/lea/cookies", dirs_exist_ok=True)
     sh("gcc", "-O2", "-o", "/usr/lib/lea/lea-seite", f"{PROJEKT}/bau/lea-seite.c")
     with open("/usr/lib/lea/gemeinsam.sh", "a", encoding="utf-8") as f:
         f.write(f"\nLEA_FAT={FAT}\nfat_ein() {{ :; }}\nfat_aus() {{ sync; }}\n")
@@ -205,7 +206,8 @@ def main():
         # Ohne Fenstermanager macht Chrome sein X11-Fenster 1 Pixel kleiner als den Bildschirm.
         # Die genaue Groesse unter cage prueft qemu_tests.py.
         pruefe("Browserfenster reicht ueber beide Monitore", m[3] >= 3839 and m[4] >= 1079, f"{m[3]}x{m[4]}")
-        adresse = seiten()[0]["url"]
+        pruefe("Cookie-Hinweis einer eingebetteten Webseite wird automatisch bestaetigt", warte_bis(lambda: lea.cookies > 0, 10))
+        adresse = next(x["url"] for x in seiten() if x["type"] == "page")
         pruefe("Token ist aus der Adresse verschwunden", TOKEN not in adresse)
         pruefe("Sicherung nach erfolgreicher Anmeldung",
                warte_bis(lambda: os.path.exists(f"{D}/profil/sicherung/.vollstaendig"), 60))
@@ -308,8 +310,9 @@ def main():
         lea.token = TOKEN + "-neu"
         lea.geraet = None
         with open(f"{FAT}/lea.conf", "w", encoding="ascii", newline="") as f:
-            f.write(f"BASIS_URL=http://127.0.0.1:{PORT}{BASIS}/login#token={TOKEN}-neu\r\n")
+            f.write(f"BASIS_URL=http://127.0.0.1:{PORT}{BASIS}/login#token={TOKEN}-neu\r\nCOOKIES_AKZEPTIEREN=nein\r\n")
         start_vorbereitung()
+        cookies_vorher = lea.cookies
         with open(f"{FAT}/lea.conf", encoding="ascii") as f:
             pruefe("Token wird auch aus einem ganzen Anmeldelink geloescht", TOKEN not in f.read())
         t0 = time.time()
@@ -317,6 +320,9 @@ def main():
         m = lea.warte(40, seit=t0)
         pruefe("Neuer Token fuehrt zu neuer Anmeldung mit frischem Profil",
                m is not None and m[1] != geraet and len(lea.anmeldungen) == 2)
+
+        time.sleep(6)
+        pruefe("Mit COOKIES_AKZEPTIEREN=nein bleibt der Cookie-Hinweis stehen", lea.cookies == cookies_vorher)
 
         # Aufgehaengte Seite
         pid1 = open(f"{R}/kiosk/browser.pid").read()

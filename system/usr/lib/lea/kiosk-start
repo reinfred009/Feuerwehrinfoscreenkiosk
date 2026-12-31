@@ -12,15 +12,33 @@ export LANG=C.UTF-8 LANGUAGE=de TZ=Europe/Vienna
 export MESA_SHADER_CACHE_DIR=$LEA_DATEN/mesa MESA_SHADER_CACHE_MAX_SIZE=32M
 export NO_AT_BRIDGE=1 DBUS_SESSION_BUS_ADDRESS=disabled:
 
-karte= treiber= n=0
+DRM=${DRM:-/sys/class/drm} DRI=${DRI:-/dev/dri} UDEV=${UDEV:-/run/udev/data} SITZ=${SITZ:-/run/seatd.sock}
+GEDULD=${GEDULD:-500}
+
+# Jede Grafikkarte hat zwei Geraetedateien: cardN fuer das Bild und renderDN fuer die
+# 3D-Beschleunigung. Die Rechte setzt udev nacheinander. Fehlt das Recht auf renderDN,
+# beendet sich cage sofort wieder, darum hier auf beide warten.
+zugriff() { # $1 = Eintrag der Karte in /sys
+    [ -r "$DRI/${1##*/}" ] && [ -w "$DRI/${1##*/}" ] || return 1
+    for r in "$1"/device/drm/renderD*; do
+        [ ! -e "$r" ] || (: <>"$DRI/${r##*/}") 2>/dev/null || return 1
+    done
+}
+
+karte= treiber= ohne_rechte=nein n=0
 while [ -z "$karte" ] && [ "$n" -lt 1000 ]; do
-    for k in /sys/class/drm/card[0-9]; do
+    for k in "$DRM"/card[0-9]; do
         [ -e "$k/device/driver" ] || continue
         t=$(readlink "$k/device/driver"); t=${t##*/}
         case $t in simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) continue ;; esac
         read -r nummer <"$k/dev"
-        [ -e "/run/udev/data/c$nummer" ] && [ -c "/dev/dri/${k##*/}" ] || continue
-        karte=/dev/dri/${k##*/} treiber=$t
+        [ -e "$UDEV/c$nummer" ] && [ -e "$DRI/${k##*/}" ] || continue
+        if ! zugriff "$k"; then
+            [ "$n" -ge "$GEDULD" ] || continue
+            ohne_rechte=ja      # lieber ein langsames Bild als keines
+            melde "Kein Zugriff auf die 3D-Beschleunigung, die CPU zeichnet"
+        fi
+        karte=$DRI/${k##*/} treiber=$t
         break
     done
     [ -n "$karte" ] || { n=$((n + 1)); sleep 0.02; }
@@ -32,21 +50,21 @@ fi
 export WLR_DRM_DEVICES="$karte"
 phase "grafik_bereit"
 n=0
-while [ ! -S /run/seatd.sock ] && [ "$n" -lt 500 ]; do n=$((n + 1)); sleep 0.02; done
+while [ ! -S "$SITZ" ] && [ "$n" -lt 500 ]; do n=$((n + 1)); sleep 0.02; done
 
 # Ohne brauchbare 3D-Beschleunigung zeichnet die CPU. Das greift bei virtuellen
 # Grafikkarten und wenn cage mit der echten Grafikkarte mehrfach gescheitert ist.
 fehler=0; [ ! -r "$LEA_RUN/kiosk/cage-fehler" ] || read -r fehler <"$LEA_RUN/kiosk/cage-fehler"
 export LEA_SOFTWARE=nein
 case $treiber in "$GRAFIK_STANDARD"|"$GRAFIK_ALTERNATIVE") ;; *) LEA_SOFTWARE=ja ;; esac
-[ "$fehler" -lt 3 ] || LEA_SOFTWARE=ja
+[ "$fehler" -lt 3 ] && [ "$ohne_rechte" = nein ] || LEA_SOFTWARE=ja
 [ "$LEA_SOFTWARE" = nein ] || export WLR_RENDERER=pixman
 printf '%s %s %s\n' "$karte" "$treiber" "$LEA_SOFTWARE" >"$LEA_RUN/kiosk/grafik"
 melde "Grafik: $karte, Treiber $treiber, Software-Darstellung: $LEA_SOFTWARE"
 
 beginn=$(laufzeit); beginn=${beginn%.*}
 phase cage_start
-cage -d -s -m extend -- "$LEA_LIB/browser-schleife"
+"${CAGE:-cage}" -d -s -m extend -- "$LEA_LIB/browser-schleife"
 code=$?
 ende=$(laufzeit); ende=${ende%.*}
 if [ $((ende - beginn)) -lt 15 ]; then echo $((fehler + 1)); else echo 0; fi >"$LEA_RUN/kiosk/cage-fehler"

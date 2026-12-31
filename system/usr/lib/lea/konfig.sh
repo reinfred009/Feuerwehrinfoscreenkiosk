@@ -14,7 +14,8 @@ ist_ja() {
 konfig_laden() { # $1 = Datei; setzt K_<NAME>, K_ANZAHL = Zahl der erkannten Eintraege
     K_BASIS_URL= K_TOKEN= K_MONITOR_LINKS= K_MONITORE_ERZWINGEN= K_IP_ADRESSE= K_IP_GATEWAY=
     K_IP_DNS= K_WARTUNG= K_SSH= K_SSH_SCHLUESSEL= K_AUSGANG_DP= K_AUSGANG_DVI=
-    K_GRAFIKTREIBER= K_ZEITSERVER= K_VORLESEN= K_AUTO_UPDATE= K_USB_UPDATE= K_ANZAHL=0
+    K_GRAFIKTREIBER= K_ZEITSERVER= K_VORLESEN= K_AUTO_UPDATE= K_USB_UPDATE=
+    K_COOKIES_AKZEPTIEREN= K_COOKIE_KNOPF= K_ANZAHL=0
     [ -r "$1" ] || return 1
     # Wagenruecklauf (Windows), Nullbytes (UTF-16) und Byte-Order-Marken entfernen
     while IFS= read -r _z || [ -n "$_z" ]; do
@@ -43,6 +44,8 @@ konfig_laden() { # $1 = Datei; setzt K_<NAME>, K_ANZAHL = Zahl der erkannten Ein
             VORLESEN) K_VORLESEN=$_w ;;
             AUTO_UPDATE) K_AUTO_UPDATE=$_w ;;
             USB_UPDATE) K_USB_UPDATE=$_w ;;
+            COOKIES_AKZEPTIEREN) K_COOKIES_AKZEPTIEREN=$_w ;;
+            COOKIE_KNOPF) K_COOKIE_KNOPF=$_w ;;
             *) continue ;;
         esac
         K_ANZAHL=$((K_ANZAHL + 1))
@@ -86,6 +89,10 @@ konfig_pruefen() {
     if ist_ja "${K_VORLESEN:-ja}"; then K_VORLESEN=ja; else K_VORLESEN=nein; fi
     if ist_ja "${K_AUTO_UPDATE:-ja}"; then K_AUTO_UPDATE=ja; else K_AUTO_UPDATE=nein; fi
     if ist_ja "${K_USB_UPDATE:-ja}"; then K_USB_UPDATE=ja; else K_USB_UPDATE=nein; fi
+    if ist_ja "${K_COOKIES_AKZEPTIEREN:-ja}"; then K_COOKIES_AKZEPTIEREN=ja; else K_COOKIES_AKZEPTIEREN=nein; fi
+    case $K_COOKIE_KNOPF in
+        *[\'\"\\\<\>]*) K_COOKIE_KNOPF=; KONFIG_FEHLER="$KONFIG_FEHLER COOKIE_KNOPF enthält unerlaubte Zeichen;" ;;
+    esac
     case $K_GRAFIKTREIBER in *[!a-z0-9_]*) K_GRAFIKTREIBER= ;; esac
     if [ "$K_GRAFIKTREIBER" != "${GRAFIK_ALTERNATIVE:-}" ] || [ -z "$K_GRAFIKTREIBER" ]; then
         K_GRAFIKTREIBER=${GRAFIK_STANDARD:-standard}

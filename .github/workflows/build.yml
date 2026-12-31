@@ -85,7 +85,7 @@ jobs:
           {
             echo "> **Vorabversion.** In QEMU geprüft, am echten Gerät noch nicht. Freigabe erst nach der Testliste in ENTWICKLUNG.md."
             echo
-            echo "**Neu einrichten:** \`lea-kiosk.zip\` unverändert mit balenaEtcher auf die SSD schreiben."
+            echo "**Neu einrichten:** \`lea-kiosk.zip\` unverändert mit balenaEtcher auf die SSD schreiben. Nicht „Source code (zip)“ nehmen, das ist nur der Quelltext."
             echo "**Vorhandenes Gerät aktualisieren:** \`lea-update.tar\` auf einen USB-Stick kopieren und anstecken."
             echo
             awk -v v="## $VERSION " 'index($0, v) == 1 { an = 1; print "### Änderungen"; next } an && /^## / { exit } an' CHANGELOG.md

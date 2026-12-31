@@ -35,10 +35,17 @@ async function anzeige(){
   const r=await sende("pruefen",{sitzung:localStorage.getItem("sitzung"),geraet});
   if(!r.ok){location.replace(basis+"/login");return;}
   t.textContent="Infoscreen läuft";
+  // Eingebettete fremde Seite wie im Infoscreen: abgeschottet, ohne Bedienung
+  const f=document.createElement("iframe");f.setAttribute("sandbox","allow-scripts");
+  f.style="position:fixed;left:40px;top:300px;width:600px;height:300px;border:0;pointer-events:none";f.src=basis+"/fremd";document.body.append(f);
   setInterval(()=>sende("melden",{geraet,start,breite:innerWidth,hoehe:innerHeight}).catch(()=>{}),500);
 }
 location.pathname.endsWith("/login")?login():anzeige();
 </script></body></html>""".replace("__BASIS__", BASIS)
+
+
+FREMD = """<!doctype html><meta charset=utf-8><body><div role=dialog style="position:fixed;left:10px;top:10px;background:#fff">
+Diese Webseite verwendet Cookies <button>Ablehnen</button><button onclick="new Image().src='__BASIS__/cookies-bestaetigt?'+Math.random()">Alle akzeptieren</button></div>""".replace("__BASIS__", BASIS)
 
 
 class Lea:
@@ -50,6 +57,7 @@ class Lea:
         self.abgelehnt = []
         self.meldungen = []         # (Zeit, Geraet, Seitenkennung, Breite, Hoehe)
         self.offen = True
+        self.cookies = 0            # bestaetigte Cookie-Hinweise der eingebetteten Seite
         aussen = self
 
         class Anfrage(BaseHTTPRequestHandler):
@@ -72,6 +80,11 @@ class Lea:
                     return
                 if self.path.split("?")[0].rstrip("/") in (BASIS, BASIS + "/login"):
                     self.antworte(200, SEITE.encode(), "text/html; charset=utf-8")
+                elif self.path == BASIS + "/fremd":
+                    self.antworte(200, FREMD.encode(), "text/html; charset=utf-8")
+                elif self.path.startswith(BASIS + "/cookies-bestaetigt"):
+                    aussen.cookies += 1
+                    self.antworte(200, b"", "image/png")
                 else:
                     self.antworte(404, b"", "text/plain")
 

@@ -71,7 +71,7 @@ chmod 0644 "${EIGENE[@]}"
 chmod 0755 "$W"/usr/lib/lea/* "$W"/usr/sbin/lea-*
 chmod 0644 "$W"/usr/lib/lea/*.sh
 chown -R 0:0 "$W/usr/lib/lea" "$W/usr/share/lea"
-chmod 0755 "$W/usr/lib/lea" "$W/usr/share/lea" "$W/etc/chromium" "$W/etc/chromium/policies" "$W/etc/chromium/policies/managed"
+chmod 0755 "$W/usr/lib/lea" "$W/usr/share/lea" "$W/usr/share/lea/cookies" "$W/etc/chromium" "$W/etc/chromium/policies" "$W/etc/chromium/policies/managed"
 ln -s ../lib/lea/wartung "$W/usr/sbin/lea-wartung"
 gcc -O2 -Wall -s -o "$W/usr/lib/lea/lea-seite" bau/lea-seite.c
 python3 bau/beigaben.py "$W"
@@ -123,7 +123,11 @@ chroot "$W" systemctl mask \
     proc-sys-fs-binfmt_misc.automount dev-hugepages.mount dev-mqueue.mount sys-kernel-debug.mount \
     sys-kernel-tracing.mount sys-fs-fuse-connections.mount sys-kernel-config.mount tmp.mount \
     ssh.service ssh.socket seatd.service dbus.service dbus.socket getty.target \
-    keyboard-setup.service console-setup.service
+    keyboard-setup.service console-setup.service ldconfig.service
+# systemd wuerde sonst von sich aus einen lokalen SSH-Zugang anlegen
+mkdir -p "$W/etc/systemd/system-generators"
+ln -s /dev/null "$W/etc/systemd/system-generators/systemd-ssh-generator"
+[ -s "$W/etc/ld.so.cache" ] || fehler "ld.so.cache fehlt, der Dienst ldconfig ist aber abgeschaltet"
 
 schritt "Kernelmodule verkleinern"
 M=$W/usr/lib/modules/$KV

@@ -66,7 +66,7 @@ Eine Version wird erst freigegeben, wenn diese Liste am IGEL M340C abgearbeitet 
 | Nr. | Prüfung | Erwartet | Ergebnis |
 |---|---|---|---|
 | 1 | Wartungsmenü, Taste 1: CPU, BIOS, Startmodus | notieren | |
-| 2 | Grafiktreiber und Ausgangsnamen | `radeon`, voraussichtlich `DP-1` und `DVI-I-1` | |
+| 2 | Grafiktreiber und Ausgangsnamen | `radeon`, `DP-1` und `HDMI-A-1` (DVI) | |
 | 3 | Bild auf beiden Ausgängen | je 1920x1080 bei 60 Hz | |
 | 4 | Richtige Reihenfolge | linke Bildhälfte links | |
 | 5 | Einschalten bei Stromzufuhr | startet ohne Tastendruck | |
@@ -139,6 +139,8 @@ Zwei vollständige Systemplätze passen auf 4 GB. Darum kann jedes Update in den
 - **MBR statt GPT:** Legacy-BIOS ist Pflicht, und manche ältere BIOS starten nicht von GPT. UEFI startet auch von MBR.
 - **lz4 als Standard:** braucht zum Entpacken deutlich weniger Rechenzeit als zstd. Ob das auf der SSD des M340C überwiegt, zeigt nur der Vergleich am Gerät. Der Workflow bietet beides an und nennt im Release beide Messwerte.
 - **Grafikspeicher 128 MB:** Ein Bild mit 3840x1080 belegt rund 16 MB. Zwei Ausgänge mit je drei Bildpuffern brauchen rund 50 MB im reservierten Speicher.
+- **Eigene Erweiterung für Cookie-Hinweise** (`system/usr/share/lea/cookies`): Eingebettete Seiten laufen im Infoscreen abgeschottet. Niemand kann dort klicken, und die Zustimmung wird nicht gespeichert, der Hinweis käme also bei jedem Laden wieder. Die Erweiterung drückt bekannte Knöpfe und passende Beschriftungen, aber nur in Fenstern, die erkennbar von Cookies handeln. Knöpfe des Infoscreens bleiben unberührt. Sie braucht keine Rechte und keine Verbindung nach außen. Das Add-on „I still don't care about cookies“ kostete auf dem Testrechner 0,2 Sekunden Startzeit, die eigene Erweiterung unter 0,05.
+- **Nur ein Grafiktreiber:** Zur Grafikkarte des M340C passen `radeon` und `amdgpu`. Das Startsystem sperrt den nicht gewählten in `/run/modprobe.d/lea.conf`.
 - **Drucken ist abgeschaltet**, damit kein Druckfenster das Bild verdeckt.
 
 ### Automatische Browser-Updates
@@ -176,6 +178,21 @@ Zusätzliche Chromium-Schalter können in `/daten/lea/browser-optionen` stehen, 
 
 ### Startzeit verbessern
 
+Messung vom 31.12.2026: v1.0.0, IGEL M340C mit GX-412HC und 2 GB RAM, ein Monitor. Sekunden ab Kernelstart, die Zeit des BIOS kommt dazu.
+
+| Abschnitt | bis | Dauer | Bemerkung |
+|---|---|---|---|
+| Startsystem, SSD, Systemplatz | 1,9 | 1,9 | |
+| systemd, Einstellungen, Grafikkarte | 4,0 | 2,1 | |
+| cage, drei Anläufe | 20,2 | 16,2 | in v1.1.0 geändert, siehe unten |
+| Browser und Infoscreen | 24,0 | 3,9 | |
+
+- Anlauf 1 und 2 scheiterten mit `failed to open /dev/dri/renderD128: Permission denied`. `kiosk-start` hatte nur auf `card0` gewartet, udev gab die Dateien aber erst später frei.
+- Anlauf 3 stand elf Sekunden still und lief 0,2 Sekunden nach dem Laden von `amdgpu` weiter. Das spricht für diesen Treiber als Ursache, ein Beweis ist es nicht. Dauert der Start von cage wieder länger als vier Sekunden, schreibt `monitore` ins Protokoll, worauf gewartet wird.
+- Die Netzwerkadresse kam erst nach 8,2 Sekunden. Früher kann der Infoscreen in diesem Netz nicht erscheinen.
+
+Weitere Möglichkeiten:
+
 1. BIOS: Netzwerkstart aus, Quick Boot ein, Legacy und UEFI vergleichen
 2. `VORLESEN=nein` testen
 3. Mit Kompression `zstd` bauen und vergleichen
@@ -203,6 +220,7 @@ Ein Update für ein anderes Gerät lehnt `lea-update` ab.
 |---|---|---|
 | `python3 tests/teile_test.py` | Einzelteile: Konfiguration, Token löschen, Monitore, Meldungen, Update-Abbruch, Projektregeln | im Workflow, ohne Image |
 | `python3 tests/browser_test.py 20` | Anmeldung, Hinweise, Profil und Stromausfälle mit echtem Chrome | von Hand (root, Xvfb, ImageMagick, Benutzer `kiosk`) |
+| `python3 tests/cookie_test.py` | Cookie-Hinweise: 11 Bauarten, dazu Knöpfe, die nie gedrückt werden dürfen | von Hand, wie oben |
 | `python3 tests/qemu_tests.py …` | das fertige Image | im Workflow |
 
 Regeln für Änderungen:

@@ -112,10 +112,26 @@ anordnen() { # liefert 0, wenn alle angeschlossenen Monitore richtig stehen
     return 1
 }
 
+# Haengt cage beim Start, festhalten, worauf im Kernel gewartet wird. Das steht dann im Bericht.
+stau_protokollieren() {
+    local p name zustand w
+    melde "cage braucht ungewoehnlich lange, beteiligte Prozesse:"
+    for p in /proc/[0-9]*; do
+        read -r name <"$p/comm" || continue
+        zustand=$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "$p/status")
+        case $name in cage|seatd|modprobe|"(udev-worker)") ;; *) [ "$zustand" = D ] || continue ;; esac
+        w=$(sed -n 's/^\[<[0-9a-fx]*>\] \([a-zA-Z0-9_.]*\).*/\1/p' "$p/stack" | head -n 5 | tr '\n' ' ')
+        melde "  $name ($zustand): ${w:-laeuft}"
+    done 2>/dev/null
+    melde "  Module im Aufbau: $(awk '$5 != "Live" { printf "%s ", $1 }' /proc/modules 2>/dev/null)"
+}
+
 declare -A modusversuch
 karte_finden
+warten_seit=$SECONDS melden_ab=4
 for ((i = 0; i < 600; i++)); do
     for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && break 2; done
+    if [ $((SECONDS - warten_seit)) -ge "$melden_ab" ]; then stau_protokollieren; melden_ab=$((melden_ab * 2 + 1)); fi
     sleep 0.05
 done
 export WAYLAND_DISPLAY=${s##*/}

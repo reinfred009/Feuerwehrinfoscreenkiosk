@@ -22,6 +22,13 @@ startdaten() { # Ziel fuer die Warteseite; der Token steht nur hier und nur bis 
     cp "$WARTEN" "$ARBEIT/warten.html"
 }
 
+cookies_vorbereiten() { # kleine Erweiterung, die Cookie-Hinweise bestaetigt; liegt im RAM
+    q=${COOKIE_ERWEITERUNG:-/usr/share/lea/cookies}
+    [ -r "$q/manifest.json" ] || return 1
+    mkdir -p "$ARBEIT/cookies" && cp "$q"/* "$ARBEIT/cookies/" || return 1
+    [ -z "${COOKIE_KNOPF:-}" ] || printf 'var leaEigeneTexte = ["%s"];\n' "$COOKIE_KNOPF" >"$ARBEIT/cookies/eigene-texte.js"
+}
+
 absturzmerker_entfernen() {
     rm -f "$LEA_PROFIL"/aktuell/Singleton*
     p=$LEA_PROFIL/aktuell/Default/Preferences
@@ -49,10 +56,15 @@ while :; do
         --noerrdialogs --disable-infobars --hide-crash-restore-bubble --disable-session-crashed-bubble \
         --disable-component-update --check-for-update-interval=31536000 \
         --disable-background-networking --disable-sync --disable-breakpad --disable-default-apps \
-        --disable-extensions --disable-pinch --overscroll-history-navigation=0 \
+        --disable-pinch --overscroll-history-navigation=0 \
         --autoplay-policy=no-user-gesture-required \
         --renderer-process-limit=3 \
-        --disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls,NetworkTimeServiceQuerying
+        --disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls,NetworkTimeServiceQuerying,DisableLoadExtensionCommandLineSwitch
+    if [ "${COOKIES:-ja}" = ja ] && cookies_vorbereiten; then
+        set -- "$@" --disable-extensions-except="$ARBEIT/cookies" --load-extension="$ARBEIT/cookies"
+    else
+        set -- "$@" --disable-extensions
+    fi
     [ "${LEA_SOFTWARE:-nein}" = nein ] || set -- "$@" --disable-gpu
     if [ -r "$LEA_ZUSTAND/browser-optionen" ]; then
         while IFS= read -r o; do

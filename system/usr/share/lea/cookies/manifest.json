@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Cookie-Hinweise bestätigen",
+  "version": "1.0",
+  "description": "Stimmt Cookie-Abfragen auf dem Infoscreen automatisch zu. Sendet nichts und speichert nichts.",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["eigene-texte.js", "zustimmen.js"],
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "run_at": "document_end"
+    }
+  ]
+}

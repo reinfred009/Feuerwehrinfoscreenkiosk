@@ -5,7 +5,7 @@ Macht aus einem gebrauchten IGEL M340C einen Bildschirm fürs Feuerwehrhaus: ein
 > **Inoffizielles Gemeinschaftsprojekt ohne Gewährleistung.** Es stammt nicht vom Betreiber von LEA und nicht von einem Feuerwehrverband.
 > **Der Bildschirm ist eine Zusatzanzeige und ersetzt keine Alarmierung.** Pager, Sirene und Telefon bleiben maßgeblich.
 
-> **Stand:** Die erste Version ist am echten Gerät noch nicht getestet. Welche Geräte geprüft sind, steht in [Abschnitt 12](#12-getestete-geräte).
+> **Stand:** Die erste Version lief am IGEL M340C mit einem Monitor. Der Betrieb mit zwei Monitoren ist am echten Gerät noch nicht getestet. Welche Geräte geprüft sind, steht in [Abschnitt 12](#12-getestete-geräte).
 
 ## Inhalt
 
@@ -49,6 +49,7 @@ Außerdem brauchen Sie einen angelegten Infoscreen im LEA-Portal mit **Basis-URL
 > Alle Daten auf der SSD gehen verloren.
 
 1. Auf der [Download-Seite](../../releases) die neueste Version ohne den Hinweis „Pre-release“ öffnen. Unter **Assets** die Datei `lea-kiosk.zip` herunterladen. **Nicht entpacken.**
+   - Nicht „Source code (zip)“ nehmen. Das ist nur der Quelltext, und balenaEtcher meldet damit „Can't find a matching file in this zip archive“.
 2. SSD aus dem IGEL ausbauen und mit dem USB-SATA-Adapter an den PC anstecken.
 3. Das kostenlose Programm [balenaEtcher](https://etcher.balena.io) starten.
 4. **Flash from file** wählen und `lea-kiosk.zip` öffnen.
@@ -110,6 +111,8 @@ Im Menü jedes Monitors, soweit vorhanden:
 - Bildformat auf „Voll“ oder „1:1“, Overscan aus
 
 **Im LEA-Portal:** Zwei Monitore bilden zusammen einen breiten Bildschirm mit 3840x1080 Punkten. Gestalten Sie den Infoscreen so, dass in der Mitte nichts Wichtiges steht. Dort sitzt der Rahmen der Monitore.
+
+**Eingebettete Webseiten mit Cookie-Hinweis:** Das Gerät klickt solche Hinweise selbst weg und stimmt dabei **allen** Cookies zu. Wollen Sie das nicht, setzen Sie in `lea.conf` den Eintrag `COOKIES_AKZEPTIEREN` auf `nein`.
 
 ---
 
@@ -199,7 +202,7 @@ Der Reihe nach vorgehen:
 3. **Stecker tauschen.** Vertauschen Sie die beiden HDMI-Stecker an den Monitoren.
    - Wandert der Fehler zum anderen Monitor? Dann liegt es am Kabel, am Adapter oder am Anschluss des IGEL.
    - Bleibt derselbe Monitor schwarz? Dann liegt es am Monitor.
-4. **Im Wartungsmenü nachsehen** (Strg+Alt+F2, Taste **1**). Neben „Ausgang DP-…“ und „Ausgang DVI-…“ steht:
+4. **Im Wartungsmenü nachsehen** (Strg+Alt+F2, Taste **1**). Neben „Ausgang DP-1“ (DisplayPort) und „Ausgang HDMI-A-1“ (so heißt der DVI-Anschluss) steht:
    - `disconnected`: Der IGEL erkennt keinen Monitor. Kabel oder Adapter ersetzen.
    - `connected` mit Monitorname: Der IGEL sendet ein Bild. Monitor und Eingang prüfen.
    - `connected`, „keine EDID lesbar“: Meist ist der Adapter schuld.
@@ -219,6 +222,7 @@ Mit nur einem Monitor lassen Sie die Rückfallstufe ausgeschaltet.
 | Links und rechts vertauscht | Abschnitt 8 |
 | Schrift zu klein oder zu groß | Skalierung im LEA-Portal ändern |
 | „Im Portal abgemeldet“ | Tastatur anstecken, mit **Tab** zum Knopf „Infoscreen hier wieder anmelden“, dann **Eingabe** |
+| Cookie-Hinweis bleibt stehen | In `lea.conf` bei `COOKIE_KNOPF=` die genaue Beschriftung des Knopfs eintragen, zum Beispiel `COOKIE_KNOPF=Alles klar, weiter` |
 | Bild ruckelt oder Browser startet öfter neu | 4 GB RAM einbauen |
 | „Kein lesbares System gefunden“ | SSD neu beschreiben (Abschnitt 2). Hilft das nicht, ist die SSD vermutlich defekt |
 
@@ -231,7 +235,7 @@ Mit nur einem Monitor lassen Sie die Rückfallstufe ausgeschaltet.
 - Wer eine Tastatur ansteckt, kommt ins Wartungsmenü. Mit `WARTUNG=nein` sperren Sie es, mit `USB_UPDATE=nein` die Updates per Stick.
 - Es gibt kein Standardpasswort. Jedes Gerät erzeugt seine Schlüssel und seinen Netzwerknamen (`infoscreen-…`) beim ersten Start selbst.
 - Von außen ist das Gerät nicht erreichbar. Fernzugriff gibt es nur, wenn Sie ihn in `lea.conf` mit einem eigenen Schlüssel freischalten.
-- Das Gerät verbindet sich mit LEA, mit Debian (Updates) und mit Zeitservern. Es sendet keine Nutzungsdaten und nimmt keinen Kontakt zu diesem Projekt auf.
+- Das Gerät verbindet sich mit LEA, mit Webseiten, die Sie im Infoscreen einbetten, mit Debian (Updates) und mit Zeitservern. Es sendet keine Nutzungsdaten und nimmt keinen Kontakt zu diesem Projekt auf.
 
 ---
 
@@ -241,12 +245,13 @@ Mit nur einem Monitor lassen Sie die Rückfallstufe ausgeschaltet.
 
 | Gerät | Prozessor | RAM | BIOS | Stand |
 |---|---|---|---|---|
-| IGEL M340C | AMD GX-412HC | 2 GB | – | ⬜ noch nicht getestet |
+| IGEL M340C | AMD GX-412HC | 2 GB | 3.4.13 (Legacy) | ⚠️ v1.0.0 läuft mit einem Monitor. Zwei Monitore ⬜ noch nicht getestet |
 | IGEL M340C | AMD GX-412HC | 4 GB | – | ⬜ noch nicht getestet |
 | IGEL M340C | AMD GX-424CC | – | – | ⬜ noch nicht getestet |
 
 | Monitor | Anschluss | Stand |
 |---|---|---|
+| ASUS MB16AHVE | DisplayPort | ✅ 1920x1080 bei 60 Hz |
 | ViewSonic VA3209-MH | HDMI über DisplayPort-Kabel | ⬜ noch nicht getestet |
 | ViewSonic VA3209-MH | HDMI über DVI-Adapter | ⬜ noch nicht getestet |
 

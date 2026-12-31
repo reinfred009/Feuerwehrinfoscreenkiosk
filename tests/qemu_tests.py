@@ -417,6 +417,7 @@ def main():
         b0, b1 = vm.bild(0, "erster-start"), vm.bild(1, "erster-start")
         pruefe("Linker Monitor zeigt die linke Bildhaelfte", b0 == (1920, 1080, (0xC0, 0, 0)), str(b0))
         pruefe("Rechter Monitor zeigt die rechte Bildhaelfte", b1 == (1920, 1080, (0, 0, 0xC0)), str(b1))
+        pruefe("Cookie-Hinweis einer eingebetteten Webseite wird automatisch bestaetigt", lea.cookies > 0, zusatz=True)
         if not pruefe("SSH mit Schluessel (lea.conf)", vm.warte_ssh()):
             raise RuntimeError("Ohne SSH sind die weiteren Pruefungen nicht moeglich")
         kennung1 = vm.ssh(KENNUNGEN).split("\n")
@@ -431,6 +432,10 @@ def main():
         hz = [z.split()[2] for z in randr.splitlines() if "current" in z]
         pruefe("Beide Ausgaenge laufen mit 1920x1080 bei 60 Hz", len(hz) == 2 and all(59.4 < float(h) < 60.6 for h in hz),
                ", ".join(hz), zusatz=True)
+        pruefe("cage startet beim ersten Versuch", vm.ssh("systemctl show -P NRestarts lea-kiosk.service") == "0",
+               vm.ssh("journalctl -b --no-pager -u lea-kiosk.service | grep -E 'cage beendet|ERROR..*render' | tail -n 3").replace("\n", "; "), zusatz=True)
+        pruefe("Nicht gewaehlter Grafiktreiber ist gesperrt",
+               vm.ssh("modprobe -c | grep -c '^blacklist amdgpu'; grep -c ^amdgpu /proc/modules").split() == ["1", "0"], zusatz=True)
         pruefe("Kein Dienst fehlgeschlagen", vm.ssh("systemctl --failed --no-legend --plain") == "",
                vm.ssh("systemctl --failed --no-legend --plain").replace("\n", "; "), zusatz=True)
         ende = time.time() + 150 * F

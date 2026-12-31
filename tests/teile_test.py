@@ -25,7 +25,7 @@ def konfig(inhalt: bytes, shell):
         r = subprocess.run(
             shell + ["-c", f'. {GERAET}; . {LIB}/konfig.sh; konfig_laden "$1"; konfig_pruefen; '
                      'for n in BASIS_URL TOKEN MONITOR_LINKS MONITORE_ERZWINGEN IP_ADRESSE IP_DNS SSH SSH_SCHLUESSEL '
-                     'WARTUNG GRAFIKTREIBER AUTO_UPDATE USB_UPDATE ANZAHL; do eval "printf \'%s=%s\\n\' $n \\"\\$K_$n\\""; done; '
+                     'WARTUNG GRAFIKTREIBER AUTO_UPDATE USB_UPDATE COOKIES_AKZEPTIEREN COOKIE_KNOPF ANZAHL; do eval "printf \'%s=%s\\n\' $n \\"\\$K_$n\\""; done; '
                      'printf "FEHLER=%s\\n" "$KONFIG_FEHLER"', "x", f.name],
             capture_output=True, text=True, check=True)
     finally:
@@ -46,6 +46,11 @@ class Konfiguration(unittest.TestCase):
         self.assertNotRegex(v.decode("ascii"), r"(?m)^TOKEN=.+")
         self.pruefe(v, BASIS_URL="", TOKEN="", MONITOR_LINKS="DP", MONITORE_ERZWINGEN="nein", SSH="nein", WARTUNG="ja",
                     AUTO_UPDATE="ja", USB_UPDATE="ja", GRAFIKTREIBER="radeon", FEHLER="")
+
+    def test_cookies(self):
+        self.pruefe("TOKEN=x\n", COOKIES_AKZEPTIEREN="ja", COOKIE_KNOPF="")
+        self.pruefe("COOKIES_AKZEPTIEREN=nein\r\nCOOKIE_KNOPF=Bestätigen, weiter\r\n", COOKIES_AKZEPTIEREN="nein", COOKIE_KNOPF="Bestätigen, weiter")
+        self.pruefe('COOKIE_KNOPF=a"];alert(1)//\n', COOKIE_KNOPF="")
 
     def test_grafiktreiber(self):
         self.pruefe("GRAFIKTREIBER=amdgpu\n", GRAFIKTREIBER="amdgpu")
@@ -212,7 +217,7 @@ class SystemUpdate(unittest.TestCase):
             self.assertEqual(f.read(), "geheim")
 
     def test_beschaedigte_datei(self):
-        for name, aendern in (("gekuerzt", lambda b: b[:len(b) // 2]), ("veraendert", lambda b: b[:-(4 << 20)] + b"X" + b[-(4 << 20) + 1:])):
+        for name, aendern in (("gekuerzt", lambda b: b[:len(b) // 2]), ("veraendert", lambda b: b[:-(4 << 20)] + bytes([b[-(4 << 20)] ^ 1]) + b[-(4 << 20) + 1:])):
             with open(self.d + "/neu.tar", "rb") as f, open(f"{self.d}/{name}.tar", "wb") as g:
                 g.write(aendern(f.read()))
             r = self.lauf(f"{self.d}/{name}.tar")
@@ -242,6 +247,58 @@ class SystemUpdate(unittest.TestCase):
         shutil.rmtree(self.d + "/stub")
         r = self.lauf(self.d + "/neu.tar")
         self.assertEqual(r.returncode, 0, "zweiter Versuch gelingt: " + r.stdout + r.stderr)
+
+
+class KioskStart(unittest.TestCase):
+    """cage darf erst starten, wenn der Benutzer kiosk auch die 3D-Geraetedatei oeffnen darf."""
+
+    def lauf(self, freigabe_nach, geduld=500):
+        import socket
+        import threading
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            for o in ("run/kiosk", "drm/karte/drm/renderD128", "treiber/radeon", "dri", "udev", "bin", "daten"):
+                os.makedirs(f"{d}/{o}")
+            os.makedirs(f"{d}/drm/card0")
+            os.symlink(f"{d}/drm/karte", f"{d}/drm/card0/device")
+            os.symlink(f"{d}/treiber/radeon", f"{d}/drm/karte/driver")
+            for n, i in (("drm/card0/dev", "226:0\n"), ("dri/card0", ""), ("dri/renderD128", ""), ("udev/c226:0", ""), ("run/bootzeiten", ""),
+                         ("run/einstellungen.sh", ""),
+                         ("bin/cage", f"#!/bin/sh\n[ -w {d}/dri/renderD128 ] && r=ja || r=nein\necho \"$r $LEA_SOFTWARE $WLR_DRM_DEVICES $WLR_RENDERER\" >>{d}/run/cage\n")):
+                with open(f"{d}/{n}", "w") as f:
+                    f.write(i)
+            shutil.copytree(LIB, d + "/lib")
+            shutil.copy(GERAET, d + "/geraet.env")
+            subprocess.run(["chmod", "-R", "a+rwX", d], check=True)
+            os.chmod(f"{d}/bin/cage", 0o755)
+            os.chmod(f"{d}/dri/renderD128", 0o600)      # so legt der Kernel die Datei an
+            sitz = socket.socket(socket.AF_UNIX)
+            sitz.bind(f"{d}/sitz")
+            t = threading.Timer(freigabe_nach, os.chmod, (f"{d}/dri/renderD128", 0o666))
+            t.start()
+            beginn = time.time()
+            r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "sh", d + "/lib/kiosk-start"], capture_output=True, text=True,
+                               timeout=60, env={"CAGE": d + "/bin/cage", "LEA_LIB": d + "/lib", "LEA_RUN": d + "/run", "LEA_DATEN": d + "/daten",
+                                                "LEA_GERAET": d + "/geraet.env", "DRM": d + "/drm", "DRI": d + "/dri", "UDEV": d + "/udev", "SITZ": d + "/sitz",
+                                                "GEDULD": str(geduld)})
+            dauer = time.time() - beginn
+            t.cancel()
+            sitz.close()
+            self.assertTrue(os.path.exists(d + "/run/cage"), r.stdout + r.stderr)
+            with open(d + "/run/cage") as f:
+                return f.read().split(), dauer, d
+
+    @unittest.skipUnless(os.geteuid() == 0, "braucht root")
+    def test_wartet_auf_rechte(self):
+        (darf, software, karte), dauer, d = self.lauf(1.5)
+        self.assertEqual((darf, software, karte), ("ja", "nein", d + "/dri/card0"))
+        self.assertGreaterEqual(dauer, 1.4)
+
+    @unittest.skipUnless(os.geteuid() == 0, "braucht root")
+    def test_ohne_rechte_mit_software(self):
+        (darf, software, _, renderer), dauer, _ = self.lauf(30, geduld=25)
+        self.assertEqual((darf, software, renderer), ("nein", "ja", "pixman"))
+        self.assertLess(dauer, 10)
 
 
 class Projektregeln(unittest.TestCase):
@@ -474,6 +531,16 @@ class Syntax(unittest.TestCase):
                 if k.startswith(b"#!") and k.strip().endswith((b"sh", b"bash")):
                     s = "bash" if k.strip().endswith(b"bash") else "dash"
                     self.assertEqual(subprocess.run([s, "-n", p]).returncode, 0, p)
+
+    def test_erweiterung(self):
+        import json
+        d = PROJEKT + "/system/usr/share/lea/cookies/"
+        with open(d + "manifest.json", encoding="utf-8") as f:
+            m = json.load(f)
+        self.assertEqual(m["manifest_version"], 3)
+        self.assertNotIn("permissions", m, "die Erweiterung braucht keine Rechte")
+        for j in m["content_scripts"][0]["js"]:
+            self.assertTrue(os.path.getsize(d + j))
 
     def test_startsystem(self):
         for s in SHELLS:
