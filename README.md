@@ -5,7 +5,7 @@ Macht aus einem gebrauchten IGEL M340C einen Bildschirm fürs Feuerwehrhaus: ein
 > **Inoffizielles Gemeinschaftsprojekt ohne Gewährleistung.** Es stammt nicht vom Betreiber von LEA und nicht von einem Feuerwehrverband.
 > **Der Bildschirm ist eine Zusatzanzeige und ersetzt keine Alarmierung.** Pager, Sirene und Telefon bleiben maßgeblich.
 
-> **Stand:** Die erste Version lief am IGEL M340C mit einem Monitor. Der Betrieb mit zwei Monitoren ist am echten Gerät noch nicht getestet. Welche Geräte geprüft sind, steht in [Abschnitt 12](#12-getestete-geräte).
+> **Stand:** v1.1.1 läuft am IGEL M340C mit einem Monitor. Der Infoscreen erscheint dort rund 10 bis 12 Sekunden nach dem Kernelstart, die Zeit des BIOS kommt dazu. Der Betrieb mit zwei Monitoren ist am echten Gerät noch nicht getestet. Welche Geräte geprüft sind, steht in [Abschnitt 12](#12-getestete-geräte).
 
 ## Inhalt
 
@@ -245,7 +245,7 @@ Mit nur einem Monitor lassen Sie die Rückfallstufe ausgeschaltet.
 
 | Gerät | Prozessor | RAM | BIOS | Stand |
 |---|---|---|---|---|
-| IGEL M340C | AMD GX-412HC | 2 GB | 3.4.13 (Legacy) | ⚠️ v1.0.0 läuft mit einem Monitor. Zwei Monitore ⬜ noch nicht getestet |
+| IGEL M340C | AMD GX-412HC | 2 GB | 3.4.13 (Legacy) | ⚠️ v1.1.1 läuft mit einem Monitor. Zwei Monitore ⬜ noch nicht getestet |
 | IGEL M340C | AMD GX-412HC | 4 GB | – | ⬜ noch nicht getestet |
 | IGEL M340C | AMD GX-424CC | – | – | ⬜ noch nicht getestet |
 

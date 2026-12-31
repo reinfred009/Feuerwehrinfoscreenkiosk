@@ -63,24 +63,24 @@ Fehlt `.github`? Dann **Add file › Create new file** wählen, als Namen `.gith
 
 Eine Version wird erst freigegeben, wenn diese Liste am IGEL M340C abgearbeitet ist. Ergebnisse in die Tabelle „Getestete Geräte“ der README eintragen.
 
-| Nr. | Prüfung | Erwartet | Ergebnis |
+| Nr. | Prüfung | Erwartet | Ergebnis v1.1.1 (leer: offen) |
 |---|---|---|---|
-| 1 | Wartungsmenü, Taste 1: CPU, BIOS, Startmodus | notieren | |
-| 2 | Grafiktreiber und Ausgangsnamen | `radeon`, `DP-1` und `HDMI-A-1` (DVI) | |
-| 3 | Bild auf beiden Ausgängen | je 1920x1080 bei 60 Hz | |
+| 1 | Wartungsmenü, Taste 1: CPU, BIOS, Startmodus | notieren | GX-412HC, 2 GB RAM, BIOS 3.4.13, Legacy |
+| 2 | Grafiktreiber und Ausgangsnamen | `radeon`, `DP-1` und `HDMI-A-1` (DVI) | ✅ |
+| 3 | Bild auf beiden Ausgängen | je 1920x1080 bei 60 Hz | ✅ DisplayPort, DVI offen |
 | 4 | Richtige Reihenfolge | linke Bildhälfte links | |
 | 5 | Einschalten bei Stromzufuhr | startet ohne Tastendruck | |
 | 6 | 20 Kaltstarts mit beiden Monitoren, vorher je mindestens 30 Sekunden stromlos | 20-mal beide Bilder, keine neue Anmeldung | |
 | 7 | Aufwachen aus dem Standby: Monitore einschlafen lassen, dann IGEL einschalten | beide wachen auf | |
 | 8 | Ein Monitorkabel im Betrieb ziehen und wieder anstecken | Bild kommt zurück, Browser startet nicht neu | |
 | 9 | Nur die Monitore stromlos machen, nach 1 Minute wieder einschalten | Bild und Reihenfolge stimmen | |
-| 10 | Betrieb mit nur einem Monitor, einmal an DP und einmal an DVI | Bild füllt den Monitor, keine Verzögerung | |
+| 10 | Betrieb mit nur einem Monitor, einmal an DP und einmal an DVI | Bild füllt den Monitor, keine Verzögerung | ✅ DisplayPort, DVI offen |
 | 11 | Netzwerkkabel vor dem Start abziehen, nach 1 Minute anstecken | Hinweis, danach von selbst der Infoscreen | |
-| 12 | Startzeit, 5 Starts, Zeile `infoscreen_sichtbar` | höchstens 25 s, angestrebt 15 s | |
+| 12 | Startzeit, 5 Starts, Zeile `infoscreen_sichtbar` | höchstens 25 s, angestrebt 15 s | 1 Start: 11 bis 12 s |
 | 13 | Gesamtzeit mit der Stoppuhr | notieren | |
 | 14 | Rückfallstufe (Taste 4) | beide Monitore zeigen ein Bild | |
-| 15 | Update per USB-Stick von der vorigen Version | Anmeldung und Einstellungen bleiben | |
-| 16 | Browser-Update (Taste 8), Dauer notieren | nach Neustart neue Version, Anmeldung bleibt | |
+| 15 | Update per USB-Stick von der vorigen Version | Anmeldung und Einstellungen bleiben | ✅ von v1.1.0 |
+| 16 | Browser-Update (Taste 8), Dauer notieren | nach Neustart neue Version, Anmeldung bleibt | Suche ✅ („Chromium ist aktuell“), Einspielen offen |
 | 17 | Dauerlauf 24 Stunden | Infoscreen aktuell, Browser nicht neu gestartet | |
 
 Startzeiten: Wartungsmenü, Taste **7**. Die Werte zählen ab Kernelstart, die Zeit des BIOS kommt dazu.
@@ -191,6 +191,14 @@ Messung vom 31.12.2026: v1.0.0, IGEL M340C mit GX-412HC und 2 GB RAM, ein Monito
 - Anlauf 1 und 2 scheiterten mit `failed to open /dev/dri/renderD128: Permission denied`. `kiosk-start` hatte nur auf `card0` gewartet, udev gab die Dateien aber erst später frei.
 - Anlauf 3 stand elf Sekunden still und lief 0,2 Sekunden nach dem Laden von `amdgpu` weiter. Das spricht für diesen Treiber als Ursache, ein Beweis ist es nicht. Dauert der Start von cage wieder länger als vier Sekunden, schreibt `monitore` ins Protokoll, worauf gewartet wird.
 - Die Netzwerkadresse kam erst nach 8,2 Sekunden. Früher kann der Infoscreen in diesem Netz nicht erscheinen.
+
+Dasselbe Gerät nach der Korrektur: cage startet beim ersten Versuch in 1,2 Sekunden.
+
+| Version | cage bereit | Browser antwortet | Netzwerkadresse | Infoscreen sichtbar |
+|---|---|---|---|---|
+| v1.0.0 | 20,2 | 22,9 | 8,2 | 24,0 |
+| v1.1.0 | 5,8 | 9,5 | 9,6 | 10,4 |
+| v1.1.1 | 5,8 | 9,4 | 8,4 | 11,2 bis 12,3 (LEA zeigte zuerst kurz die Anmeldeseite) |
 
 Weitere Möglichkeiten:
 
