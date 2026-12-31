@@ -2,6 +2,11 @@
 
 Versionsnummern: Die erste Zahl steigt bei Änderungen, die eine neue Einrichtung verlangen, die zweite bei neuen Funktionen, die dritte bei Fehlerbehebungen.
 
+## v1.1.1 – noch nicht am echten Gerät getestet
+
+- Behoben: Das automatische Browser-Update brach in v1.0.0 und v1.1.0 immer ab, weil im Image ein Ordner fehlte. Diese Geräte brauchen einmal das Update per USB-Stick, danach aktualisiert sich der Browser selbst
+- Behoben: Chromium fragte beim Start von sich aus bei Google nach Konten und Komponenten. Das ist abgestellt
+
 ## v1.1.0 – noch nicht am echten Gerät getestet
 
 Aktualisieren per USB-Stick mit `lea-update.tar`. Anmeldung und Einstellungen bleiben erhalten.

@@ -141,6 +141,7 @@ Zwei vollständige Systemplätze passen auf 4 GB. Darum kann jedes Update in den
 - **Grafikspeicher 128 MB:** Ein Bild mit 3840x1080 belegt rund 16 MB. Zwei Ausgänge mit je drei Bildpuffern brauchen rund 50 MB im reservierten Speicher.
 - **Eigene Erweiterung für Cookie-Hinweise** (`system/usr/share/lea/cookies`): Eingebettete Seiten laufen im Infoscreen abgeschottet. Niemand kann dort klicken, und die Zustimmung wird nicht gespeichert, der Hinweis käme also bei jedem Laden wieder. Die Erweiterung drückt bekannte Knöpfe und passende Beschriftungen, aber nur in Fenstern, die erkennbar von Cookies handeln. Knöpfe des Infoscreens bleiben unberührt. Sie braucht keine Rechte und keine Verbindung nach außen. Das Add-on „I still don't care about cookies“ kostete auf dem Testrechner 0,2 Sekunden Startzeit, die eigene Erweiterung unter 0,05.
 - **Nur ein Grafiktreiber:** Zur Grafikkarte des M340C passen `radeon` und `amdgpu`. Das Startsystem sperrt den nicht gewählten in `/run/modprobe.d/lea.conf`.
+- **Keine Anfragen an Google:** Das Chromium von Debian fragt trotz aller Richtlinien nach Konten (`accounts.google.com`) und Komponenten (`update.googleapis.com`). `--gaia-url` und `--component-updater` leiten nur diese eigenen Anfragen ins Leere. Webseiten, die im Infoscreen eingebettet sind, dürfen Google weiter verwenden. Die QEMU-Prüfung „Keine Verbindung zu fremden Servern“ zeigt, ob eine neue Chromium-Version weitere Adressen anspricht.
 - **Drucken ist abgeschaltet**, damit kein Druckfenster das Bild verdeckt.
 
 ### Automatische Browser-Updates

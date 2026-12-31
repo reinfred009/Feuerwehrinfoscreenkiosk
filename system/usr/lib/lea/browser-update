@@ -41,6 +41,8 @@ arbeitskopie() { # schreibbare Sicht auf das laufende System; Reste eines Abbruc
         mount -t tmpfs -o size=16m tmpfs "$NEU/run" && mount -t tmpfs -o size=128m,mode=1777 tmpfs "$NEU/tmp" || return 1
     mkdir -p "$NEU/run/systemd/resolve"
     cp /etc/resolv.conf "$NEU/run/systemd/resolve/stub-resolv.conf"
+    # Im Image sind diese Ordner geleert, ohne sie schlaegt das Einhaengen fehl
+    mkdir -p "$NEU/var/cache/apt/archives" "$NEU/var/lib/apt/lists"
     mount --bind "$B/pakete" "$NEU/var/cache/apt/archives" && mount --bind "$B/listen" "$NEU/var/lib/apt/lists" || return 1
     printf '#!/bin/sh\nexit 101\n' >"$NEU/usr/sbin/policy-rc.d"; chmod 0755 "$NEU/usr/sbin/policy-rc.d"
 }

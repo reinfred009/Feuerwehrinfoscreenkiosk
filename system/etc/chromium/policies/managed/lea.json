@@ -15,6 +15,7 @@
   "DefaultNotificationsSetting": 2,
   "DefaultSearchProviderEnabled": false,
   "DomainReliabilityAllowed": false,
+  "GenAILocalFoundationalModelSettings": 1,
   "HttpsUpgradesEnabled": false,
   "MetricsReportingEnabled": false,
   "PasswordManagerEnabled": false,

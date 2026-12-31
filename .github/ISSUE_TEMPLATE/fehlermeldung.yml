@@ -38,7 +38,7 @@ body:
     attributes:
       label: Image-Version
       description: Steht auf der Download-Seite oder in der ersten Zeile des Berichts
-      placeholder: v1.1.0
+      placeholder: v1.1.1
     validations:
       required: true
   - type: textarea

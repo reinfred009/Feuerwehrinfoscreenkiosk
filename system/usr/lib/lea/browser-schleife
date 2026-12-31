@@ -44,6 +44,8 @@ while :; do
     "$LEA_LIB/profil" versionswechsel "$(sed -n 's/^CHROMIUM=//p' "${LEA_VERSION:-/etc/lea/version}" 2>/dev/null)"
     absturzmerker_entfernen
     startdaten
+    # gaia-url und component-updater: Chromium fragt sonst trotz aller Richtlinien bei Google nach
+    # Konten und Komponenten. Beides laeuft hier ins Leere; eingebettete Webseiten betrifft das nicht.
     set -- \
         --ozone-platform=wayland \
         --kiosk --start-fullscreen \
@@ -55,6 +57,7 @@ while :; do
         --no-first-run --no-default-browser-check --disable-search-engine-choice-screen \
         --noerrdialogs --disable-infobars --hide-crash-restore-bubble --disable-session-crashed-bubble \
         --disable-component-update --check-for-update-interval=31536000 \
+        --gaia-url=http://127.0.0.1:9 --component-updater=url-source=http://127.0.0.1:9/ \
         --disable-background-networking --disable-sync --disable-breakpad --disable-default-apps \
         --disable-pinch --overscroll-history-navigation=0 \
         --autoplay-policy=no-user-gesture-required \
