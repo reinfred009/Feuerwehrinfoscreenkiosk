@@ -1,0 +1,20 @@
+[Unit]
+Description=LEA: Wartungsmenue auf Konsole 2
+After=lea-vorbereitung.service lea-kiosk.service
+ConditionPathExists=!/run/lea/wartung-aus
+
+[Service]
+Type=idle
+Environment=TERM=linux HOME=/root LANG=C.UTF-8
+ExecStart=/usr/lib/lea/wartung
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

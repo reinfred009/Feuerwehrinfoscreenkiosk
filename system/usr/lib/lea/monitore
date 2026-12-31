@@ -1,0 +1,166 @@
+#!/bin/bash
+# Ordnet beide Monitore an (links 0,0 und rechts 1920,0), haelt sie auf 1920x1080 bei
+# 60 Hz und sucht einen fehlenden Monitor im Hintergrund, ohne den Browser zu beenden.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/kiosk}
+DRM=${DRM:-/sys/class/drm}
+RANDR=${RANDR:-wlr-randr}
+EINMAL=${EINMAL:-nein}
+
+karte_finden() {
+    while [ ! -r "$LEA_RUN/kiosk/grafik" ]; do sleep 0.1; done
+    read -r geraet _ <"$LEA_RUN/kiosk/grafik"
+    karte=${geraet##*/}
+}
+
+anschluss() { # $1 DP oder DVI -> Ausgangsname, bevorzugt ein Anschluss mit Monitor
+    local fest muster m d name erster=
+    if [ "$1" = DP ]; then fest=$AUSGANG_DP muster="DP-*"
+    else fest=$AUSGANG_DVI muster="DVI-I-* DVI-D-* HDMI-A-*"; fi
+    if [ -n "$fest" ]; then printf '%s' "$fest"; return; fi
+    set -f
+    for m in $muster; do
+        set +f
+        for d in "$DRM/$karte-"$m; do
+            [ -e "$d/status" ] || continue
+            name=${d##*/"$karte"-}
+            [ -n "$erster" ] || erster=$name
+            if [ "$(<"$d/status")" = connected ]; then printf '%s' "$name"; return; fi
+        done
+    done
+    set +f
+    printf '%s' "$erster"
+}
+
+status() { [ -n "$1" ] && [ -r "$DRM/$karte-$1/status" ] && printf '%s' "$(<"$DRM/$karte-$1/status")"; }
+
+neu_abfragen() { # Der Treiber prueft den Anschluss neu und meldet eine Aenderung selbst
+    [ -n "$1" ] && [ -w "$DRM/$karte-$1/status" ] && echo detect >"$DRM/$karte-$1/status" 2>/dev/null
+}
+
+anstossen() { # cage zum Neulesen bringen, falls die Meldung des Treibers verloren ging
+    echo "change $(</proc/sys/kernel/random/uuid) LEA=1" >"$DRM/$karte/uevent" 2>/dev/null
+}
+
+# Ausgabe je Bildschirm: Name an/aus Position aktueller-Modus bester-60-Hz-Modus
+lage() {
+    "$RANDR" 2>/dev/null | LC_ALL=C awk '
+        function aus() { if (name != "") print name, an, pos, ist, best }
+        /^[^ \t]/ { aus(); name = $1; an = "no"; pos = "-"; ist = "-"; best = "-"; abw = 0.6 }
+        /^  Enabled:/ { an = $2 }
+        /^  Position:/ { pos = $2 }
+        /^    [0-9]+x[0-9]+ px/ {
+            hz = ($3 + 0); modus = $1 "@" $3
+            if ($0 ~ /current/) ist = modus
+            if ($1 == "1920x1080") {
+                d = hz - 60; if (d < 0) d = -d
+                if (d < abw) { abw = d; best = modus }
+            }
+        }
+        END { aus() }'
+}
+
+passt60() { # Modus ist 1920x1080 mit 59,4 bis 60,6 Hz
+    local hz=${1#*@}
+    [ "${1%@*}" = 1920x1080 ] || return 1
+    hz=${hz%.*}
+    [ "$hz" = 59 ] || [ "$hz" = 60 ]
+}
+
+edid_merken() { # EDID der echten Monitore fuer die Rueckfallstufe aufheben
+    local q="$DRM/$karte-$1/edid" z="$LEA_DATEN/edid/$1.bin"
+    [ "$MONITORE_ERZWINGEN" != ja ] && [ -r "$q" ] || return 0
+    cat "$q" >"$LEA_RUN/edid.neu" 2>/dev/null
+    local g; g=$(stat -c %s "$LEA_RUN/edid.neu")
+    [ "$g" -ge 128 ] && [ $((g % 128)) -eq 0 ] || return 0
+    [ "$(head -c 8 "$LEA_RUN/edid.neu" | od -An -tx1 | tr -d ' \n')" = 00ffffffffffff00 ] || return 0
+    cmp -s "$LEA_RUN/edid.neu" "$z" || { cp "$LEA_RUN/edid.neu" "$z.neu" && mv "$z.neu" "$z" && melde "EDID von $1 gespeichert"; }
+}
+
+anordnen() { # liefert 0, wenn alle angeschlossenen Monitore richtig stehen
+    local -A an pos ist best
+    local n a p i b
+    while read -r n a p i b; do an[$n]=$a pos[$n]=$p ist[$n]=$i best[$n]=$b; done < <(lage)
+    [ ${#an[@]} -gt 0 ] || return 1
+    local befehl=() x=0 aendern=nein fehlt=nein
+    for n in "$links" "$rechts"; do
+        [ "$(status "$n")" = connected ] || continue
+        if [ -z "${an[$n]:-}" ]; then fehlt=ja; continue; fi
+        befehl+=(--output "$n" --on)
+        if ! passt60 "${ist[$n]}"; then
+            if [ "${best[$n]}" != - ]; then befehl+=(--mode "${best[$n]}Hz"); aendern=ja
+            elif [ "${modusversuch[$n]:-0}" -lt 3 ]; then
+                modusversuch[$n]=$((${modusversuch[$n]:-0} + 1))
+                befehl+=(--custom-mode 1920x1080@60Hz); aendern=ja
+            fi
+        fi
+        [ "${an[$n]}" = yes ] && [ "${pos[$n]}" = "$x,0" ] || aendern=ja
+        befehl+=(--pos "$x,0")
+        x=$((x + 1920))
+    done
+    if [ "$fehlt" = ja ]; then
+        anstossen
+        [ "$aendern" = ja ] || return 1
+    fi
+    [ "$aendern" = ja ] || { [ "$fehlt" = nein ]; return; }
+    if "$RANDR" "${befehl[@]}" >/dev/null 2>"$LEA_RUN/randr-fehler"; then
+        melde "Monitore angeordnet: ${befehl[*]}"
+    else
+        melde "Anordnung fehlgeschlagen: $(head -n 1 "$LEA_RUN/randr-fehler")"
+        for n in "$links" "$rechts"; do best[$n]=-; done
+    fi
+    return 1
+}
+
+declare -A modusversuch
+karte_finden
+for ((i = 0; i < 600; i++)); do
+    for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do [ -S "$s" ] && break 2; done
+    sleep 0.05
+done
+export WAYLAND_DISPLAY=${s##*/}
+einstellungen
+phase cage_bereit
+
+# Ereignisse des Grafiktreibers wecken die Schleife sofort
+ereignisse() { exec 3< <(exec udevadm monitor --udev --subsystem-match=drm 2>/dev/null); }
+[ "$EINMAL" = ja ] || ereignisse
+beginn=$SECONDS ausgaenge= gemerkt= unruhe=0
+while :; do
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || { melde "cage wurde beendet, warte auf den Neustart"; exit 0; }
+    dp=$(anschluss DP) dvi=$(anschluss DVI)
+    if [ "$MONITOR_LINKS" = DVI ]; then links=$dvi rechts=$dp; else links=$dp rechts=$dvi; fi
+    if [ "$ausgaenge" != "$dp $dvi" ] && [ -n "$dp$dvi" ]; then
+        ausgaenge="$dp $dvi"
+        neu="DP=$dp"$'\n'"DVI=$dvi"
+        [ "$(cat "$LEA_ZUSTAND/ausgaenge" 2>/dev/null)" = "$neu" ] ||
+            printf '%s\n' "$neu" | sicher_schreiben "$LEA_ZUSTAND/ausgaenge" 0644
+        melde "Links: ${links:-unbekannt}, rechts: ${rechts:-unbekannt}"
+    fi
+    fehlend=0
+    for n in "$links" "$rechts"; do
+        [ "$(status "$n")" = connected ] && continue
+        fehlend=1
+        [ "$MONITORE_ERZWINGEN" = ja ] || neu_abfragen "$n"
+    done
+    if anordnen; then ruhig=ja; else ruhig=nein; fi
+    if [ "$fehlend" = 0 ] && [ "$ruhig" = ja ] && [ "$gemerkt" != "$ausgaenge" ]; then
+        phase beide_monitore_bereit
+        edid_merken "$links"; edid_merken "$rechts"
+        gemerkt=$ausgaenge
+    fi
+    [ "$EINMAL" = nein ] || exit 0
+    if [ "$ruhig" = ja ]; then unruhe=0; else unruhe=$((unruhe + 1)); fi
+    if [ "$ruhig" = nein ] && [ "$unruhe" -lt 40 ]; then pause=0.5
+    elif [ "$fehlend" = 1 ] && [ $((SECONDS - beginn)) -lt 120 ]; then pause=1
+    elif [ "$fehlend" = 1 ] || [ "$ruhig" = nein ]; then pause=5
+    else pause=15; fi
+    # Auf ein Ereignis oder das Ende der Pause warten, danach weitere Zeilen verwerfen
+    read -r -t "$pause" -u 3 _
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        while read -r -t 0.1 -u 3 _; do :; done
+    elif [ "$code" -le 128 ]; then # udevadm wurde beendet
+        sleep "$pause"; exec 3<&-; ereignisse
+    fi
+done

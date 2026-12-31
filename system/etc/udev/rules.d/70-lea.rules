@@ -1,0 +1,5 @@
+# Maeuse ignorieren: ohne Zeigergeraet zeichnet cage keinen Mauszeiger
+SUBSYSTEM=="input", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+SUBSYSTEM=="input", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+# Von lea-monitore ausgeloestes Neulesen der Ausgaenge wie eine echte Monitoraenderung behandeln
+SUBSYSTEM=="drm", ACTION=="change", ENV{SYNTH_ARG_LEA}=="1", ENV{HOTPLUG}="1"

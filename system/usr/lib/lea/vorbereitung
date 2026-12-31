@@ -1,0 +1,118 @@
+#!/bin/sh
+# Laeuft bei jedem Start als root vor dem Browser: Einstellungen lesen, Token
+# von der FAT32-Partition auf die Datenpartition verschieben, Netzwerk vorbereiten.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+umask 022
+phase vorbereitung_beginn
+ROH=$LEA_RUN/lea.conf.roh
+
+daten_anlegen() {
+    for v in lea profil profil/aktuell cache mesa edid ssh protokoll system; do
+        mkdir -p "$LEA_DATEN/$v"
+    done
+    chown "$KIOSK:$KIOSK" "$LEA_DATEN/profil" "$LEA_DATEN/profil/aktuell" "$LEA_DATEN/cache" "$LEA_DATEN/mesa"
+    chmod 0700 "$LEA_DATEN/profil" "$LEA_DATEN/profil/aktuell" "$LEA_DATEN/cache" "$LEA_DATEN/mesa" "$LEA_DATEN/ssh"
+    chown "root:$KIOSK" "$LEA_ZUSTAND"; chmod 0750 "$LEA_ZUSTAND"
+    : >"$LEA_ZUSTAND/.angelegt"
+}
+[ -e "$LEA_ZUSTAND/.angelegt" ] || daten_anlegen
+
+# Arbeitsverzeichnis des Browserbenutzers im RAM
+mkdir -p "$LEA_RUN/kiosk"
+chown "$KIOSK:$KIOSK" "$LEA_RUN/kiosk"; chmod 0700 "$LEA_RUN/kiosk"
+# cage und die Browserschleife tragen ihre Zeitstempel selbst ein
+chown "root:$KIOSK" "$LEA_RUN/bootzeiten"; chmod 0664 "$LEA_RUN/bootzeiten"
+
+fat_lesbar=ja
+[ -f "$ROH" ] || fat_lesbar=nein
+konfig_laden "$ROH"
+if [ "$K_ANZAHL" -eq 0 ] && [ -s "$LEA_ZUSTAND/lea.conf" ]; then
+    melde "lea.conf fehlt oder ist leer, verwende die letzte Sicherung"
+    konfig_laden "$LEA_ZUSTAND/lea.conf"
+    fat_erneuern=ja
+fi
+konfig_pruefen
+[ -z "$KONFIG_FEHLER" ] || melde "Hinweis zu lea.conf:$KONFIG_FEHLER"
+
+alte_url=; [ ! -r "$LEA_ZUSTAND/basis_url" ] || read -r alte_url <"$LEA_ZUSTAND/basis_url"
+alter_token=; [ ! -r "$LEA_ZUSTAND/token" ] || read -r alter_token <"$LEA_ZUSTAND/token"
+[ -n "$K_BASIS_URL" ] || K_BASIS_URL=$alte_url
+neues_profil=nein
+
+# Neuer Token: zuerst sicher auf der Datenpartition ablegen, dann erst in lea.conf loeschen
+if [ -n "$K_TOKEN" ]; then
+    if [ "$K_TOKEN" != "$alter_token" ]; then
+        [ -z "$alter_token" ] || neues_profil=ja
+        # Merker vor dem Token schreiben: bricht der Strom dazwischen ab, wird der Vorgang wiederholt
+        [ "$neues_profil" = nein ] || : >"$LEA_ZUSTAND/neues-profil"
+        printf '%s\n' "$K_TOKEN" | sicher_schreiben "$LEA_ZUSTAND/token" 0600 "$KIOSK:$KIOSK"
+    fi
+    if [ "$fat_lesbar" = ja ] && fat_ein; then
+        text_ausloeschen "$LEA_FAT/lea.conf" "$K_TOKEN"
+        fat_aus
+        melde "Token auf die Datenpartition verschoben und aus lea.conf geloescht"
+    fi
+    alter_token=$K_TOKEN
+fi
+if [ -n "$K_BASIS_URL" ] && [ "$K_BASIS_URL" != "$alte_url" ]; then
+    [ -z "$alte_url" ] || { neues_profil=ja; : >"$LEA_ZUSTAND/neues-profil"; }
+    printf '%s\n' "$K_BASIS_URL" | sicher_schreiben "$LEA_ZUSTAND/basis_url" 0644
+fi
+if [ -e "$LEA_ZUSTAND/neues-profil" ]; then
+    "$LEA_LIB/profil" neu && rm -f "$LEA_ZUSTAND/neues-profil"
+fi
+
+# Sicherung der Einstellungen ohne Token
+if [ -f "$ROH" ] && [ "$K_ANZAHL" -gt 0 ]; then
+    text_ausloeschen "$ROH" "$alter_token"
+    cmp -s "$ROH" "$LEA_ZUSTAND/lea.conf" || sicher_schreiben "$LEA_ZUSTAND/lea.conf" 0600 <"$ROH"
+elif [ "${fat_erneuern:-nein}" = ja ] && fat_ein; then
+    cat "$LEA_ZUSTAND/lea.conf" >"$LEA_FAT/lea.conf"
+    fat_aus
+fi
+rm -f "$ROH"
+
+# Geprüfte Einstellungen fuer die anderen Dienste (ohne Token)
+cat >"$LEA_RUN/einstellungen.sh" <<EOF
+BASIS_URL='$K_BASIS_URL'
+MONITOR_LINKS='$K_MONITOR_LINKS'
+MONITORE_ERZWINGEN='$K_MONITORE_ERZWINGEN'
+AUSGANG_DP='$K_AUSGANG_DP'
+AUSGANG_DVI='$K_AUSGANG_DVI'
+GRAFIKTREIBER='$K_GRAFIKTREIBER'
+VORLESEN='$K_VORLESEN'
+KONFIG_FEHLER='$KONFIG_FEHLER'
+EOF
+
+# Netzwerk
+mkdir -p /run/systemd/network
+if [ -n "$K_IP_ADRESSE" ]; then
+    {
+        printf '[Match]\nName=en* eth*\n[Network]\nDHCP=no\nLinkLocalAddressing=no\nAddress=%s\n' "$K_IP_ADRESSE"
+        [ -z "$K_IP_GATEWAY" ] || printf 'Gateway=%s\n' "$K_IP_GATEWAY"
+        for d in $(printf '%s' "${K_IP_DNS:-$K_IP_GATEWAY}" | tr ',' ' '); do printf 'DNS=%s\n' "$d"; done
+    } >/run/systemd/network/10-lea-fest.network
+fi
+if [ -n "$K_ZEITSERVER" ]; then
+    mkdir -p /run/systemd/timesyncd.conf.d
+    printf '[Time]\nNTP=%s\n' "$K_ZEITSERVER" >/run/systemd/timesyncd.conf.d/lea.conf
+fi
+
+# SSH nur mit Schluessel
+if [ "$K_SSH" = ja ] && [ -n "$K_SSH_SCHLUESSEL" ]; then
+    mkdir -p "$LEA_RUN/ssh"; chmod 0700 "$LEA_RUN/ssh"
+    printf '%s\n' "$K_SSH_SCHLUESSEL" >"$LEA_RUN/ssh/authorized_keys"
+    chmod 0600 "$LEA_RUN/ssh/authorized_keys"
+    : >"$LEA_RUN/ssh-aktiv"
+fi
+[ "$K_WARTUNG" = ja ] || : >"$LEA_RUN/wartung-aus"
+[ "$K_VORLESEN" = ja ] || : >"$LEA_RUN/vorlesen-aus"
+
+# Kernelparameter fuer erzwungene Ausgaenge oder den anderen Grafiktreiber
+"$LEA_LIB/bootenv" abgleichen "$K_MONITORE_ERZWINGEN" "$K_GRAFIKTREIBER"
+
+if [ -z "$K_BASIS_URL" ] || { [ -z "$alter_token" ] && [ ! -e "$LEA_ZUSTAND/angemeldet" ]; }; then
+    : >"$LEA_RUN/einrichtung-noetig"
+fi
+phase vorbereitung_fertig
+exit 0

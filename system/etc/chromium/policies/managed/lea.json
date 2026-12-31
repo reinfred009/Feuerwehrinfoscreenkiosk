@@ -1,0 +1,19 @@
+{
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "BackgroundModeEnabled": false,
+  "BookmarkBarEnabled": false,
+  "BrowserSignin": 0,
+  "ComponentUpdatesEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "DefaultGeolocationSetting": 2,
+  "DefaultNotificationsSetting": 2,
+  "DefaultSearchProviderEnabled": false,
+  "HttpsUpgradesEnabled": false,
+  "MetricsReportingEnabled": false,
+  "PasswordManagerEnabled": false,
+  "PrintingEnabled": false,
+  "PromotionsEnabled": false,
+  "SyncDisabled": true,
+  "TranslateEnabled": false
+}

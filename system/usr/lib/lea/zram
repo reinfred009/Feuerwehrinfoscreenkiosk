@@ -1,0 +1,10 @@
+#!/bin/sh
+# Komprimierter Auslagerungsspeicher im RAM: halbe RAM-Groesse, hoechstens 2 GB
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+modprobe zram num_devices=1 2>/dev/null
+[ -e /sys/block/zram0/disksize ] || { melde "zram nicht verfuegbar"; exit 0; }
+read -r _ kb _ </proc/meminfo
+groesse=$((kb / 2)); [ "$groesse" -le 2097152 ] || groesse=2097152
+echo lz4 >/sys/block/zram0/comp_algorithm 2>/dev/null || :
+echo "${groesse}K" >/sys/block/zram0/disksize || exit 0
+mkswap -q /dev/zram0 >/dev/null && swapon -p 100 /dev/zram0

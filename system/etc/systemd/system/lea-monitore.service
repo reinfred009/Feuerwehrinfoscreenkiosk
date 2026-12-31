@@ -1,0 +1,16 @@
+[Unit]
+Description=LEA: Monitore anordnen und ueberwachen
+DefaultDependencies=no
+After=lea-vorbereitung.service lea-kiosk.service
+PartOf=lea-kiosk.service
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/lea/monitore
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=lea-kiosk.service

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>LEA-Infoscreen</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14181d; color: #e9edf1; overflow: hidden; cursor: none; }
+  body { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+         font-family: "Liberation Sans", "DejaVu Sans", sans-serif; }
+  section { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.2rem; }
+  .uhr { font-size: 9rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .text { font-size: 2.6rem; }
+  .status { font-size: 1.7rem; color: #aeb8c2; min-height: 2.2rem; }
+</style>
+</head>
+<body>
+<template id="feld"><section><div class="uhr"></div><div class="text">Infoscreen wird geladen</div><div class="status"></div></section></template>
+<script src="start.js"></script>
+<script>
+(() => {
+  "use strict";
+  const { ziel = "", anmeldung = "" } = window.LEA || {};
+  const beginn = performance.now();
+  let felder = 0, status = "";
+
+  // Auf zwei Monitoren steht der Text auf jedem einzeln und nicht auf dem Rahmen dazwischen
+  function aufbauen() {
+    const n = innerWidth / innerHeight > 2.5 ? 2 : 1;
+    if (n === felder) return;
+    felder = n;
+    document.querySelectorAll("section").forEach(e => e.remove());
+    for (let i = 0; i < n; i++) document.body.append(document.getElementById("feld").content.cloneNode(true));
+    zeichnen();
+  }
+  function zeichnen() {
+    const zeit = new Date().toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" });
+    document.querySelectorAll(".uhr").forEach(e => { e.textContent = zeit; });
+    document.querySelectorAll(".status").forEach(e => { e.textContent = status; });
+  }
+  addEventListener("resize", aufbauen);
+  aufbauen();
+  setInterval(zeichnen, 1000);
+
+  const pause = ms => new Promise(weiter => {
+    const uhr = setTimeout(weiter, ms);
+    addEventListener("online", () => { clearTimeout(uhr); weiter(); }, { once: true });
+  });
+
+  async function erreichbar() {
+    try {
+      await fetch(ziel, { mode: "no-cors", cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(5000) });
+      return true;
+    } catch { return false; }
+  }
+
+  (async () => {
+    if (!ziel) { status = "Keine Basis-URL eingetragen (lea.conf)"; zeichnen(); return; }
+    for (;;) {
+      if (await erreichbar()) { location.replace(anmeldung || ziel); return; }
+      const s = (performance.now() - beginn) / 1000;
+      if (s > 20) {
+        status = navigator.onLine ? "Der LEA-Server ist noch nicht erreichbar, neuer Versuch läuft"
+                                  : "Keine Netzwerkverbindung. Bitte Netzwerkkabel prüfen";
+        zeichnen();
+      }
+      await pause(s < 60 ? 300 : 2000);
+    }
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+[Unit]
+Description=LEA: Ersteinrichtung per Tastatur
+DefaultDependencies=no
+After=lea-vorbereitung.service systemd-udev-trigger.service
+Before=lea-kiosk.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/run/lea/einrichtung-noetig
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lea/ersteinrichtung
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=sysinit.target

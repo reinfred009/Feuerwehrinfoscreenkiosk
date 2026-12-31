@@ -1,0 +1,14 @@
+[Unit]
+Description=LEA: komprimierter Auslagerungsspeicher
+DefaultDependencies=no
+After=lea-kiosk.service
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lea/zram
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,74 @@
+#!/bin/sh
+# Verwaltet die Startvariablen, die GRUB aus /boot/grub/grubenv liest.
+#   bootenv zeigen
+#   bootenv setzen NAME=WERT ...
+#   bootenv abgleichen <erzwingen ja|nein> <radeon|amdgpu>
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+NAMEN="lea_slot lea_probe lea_extra lea_zusatz"
+
+lesen() { sed -n "s/^$1=//p" "$LEA_BOOT/boot/grub/grubenv" 2>/dev/null | head -n 1; }
+
+setzen() { # Die Datei behaelt immer 1024 Byte und wird an Ort und Stelle ueberschrieben
+    env=$LEA_BOOT/boot/grub/grubenv
+    neu=$LEA_RUN/grubenv.$$
+    {
+        printf '# GRUB Environment Block\n'
+        for n in $NAMEN; do
+            w=$(lesen "$n")
+            for p in "$@"; do case $p in "$n="*) w=${p#*=} ;; esac; done
+            printf '%s=%s\n' "$n" "$w"
+        done
+    } >"$neu"
+    g=$(stat -c %s "$neu")
+    if [ "$g" -gt 1024 ]; then rm -f "$neu"; melde "Startvariablen zu lang"; return 1; fi
+    head -c $((1024 - g)) /dev/zero | tr '\000' '#' >>"$neu"
+    dd if="$neu" of="$env" bs=1024 count=1 conv=notrunc,fsync 2>/dev/null
+    rm -f "$neu"
+}
+
+ausgangsname() { # DP oder DVI -> zuletzt erkannter Name
+    sed -n "s/^$1=//p" "$LEA_ZUSTAND/ausgaenge" 2>/dev/null | head -n 1
+}
+
+soll_parameter() { # $1 erzwingen, $2 Treiber
+    p=
+    [ "$2" != amdgpu ] || p="radeon.cik_support=0 amdgpu.cik_support=1"
+    if [ "$1" = ja ]; then
+        dp=$(ausgangsname DP); dvi=$(ausgangsname DVI)
+        dp=${dp:-DP-1}; dvi=${dvi:-DVI-I-1}
+        p="$p lea.erzwingen=$dp,$dvi video=$dp:1920x1080@60D video=$dvi:1920x1080@60D"
+        p="$p drm.edid_firmware=$dp:edid/$dp.bin,$dvi:edid/$dvi.bin"
+    fi
+    printf '%s' "${p# }"
+}
+
+case ${1:-zeigen} in
+    zeigen) boot_ein && { grep -v '^#' "$LEA_BOOT/boot/grub/grubenv"; boot_aus; } ;;
+    setzen) shift; boot_ein && { setzen "$@"; r=$?; boot_aus; exit $r; } ;;
+    abgleichen)
+        soll=$(soll_parameter "$2" "$3")
+        read -r zeile </proc/cmdline
+        passt=nein
+        if [ -n "$soll" ]; then
+            case " $zeile " in *" $soll "*) passt=ja ;; esac
+        else
+            case " $zeile " in
+                *" lea.erzwingen="*|*" radeon.cik_support=0 "*) ;;
+                *) passt=ja ;;
+            esac
+        fi
+        [ "$passt" = nein ] || { rm -f "$LEA_ZUSTAND/bootenv-versuch"; exit 0; }
+        # Einmal neu schreiben und neu starten; klappt es nicht, ohne Schleife weitermachen
+        if [ "$(cat "$LEA_ZUSTAND/bootenv-versuch" 2>/dev/null)" = "x$soll" ]; then
+            melde "Startvariablen werden nicht uebernommen, starte ohne Kernelparameter"
+            exit 0
+        fi
+        printf 'x%s\n' "$soll" | sicher_schreiben "$LEA_ZUSTAND/bootenv-versuch" 0600
+        boot_ein && { setzen "lea_extra=$soll"; r=$?; boot_aus; }
+        [ "${r:-1}" -eq 0 ] || exit 0
+        melde "Kernelparameter geaendert, einmaliger Neustart"
+        umount "$LEA_DATEN" 2>/dev/null || mount -o remount,ro "$LEA_DATEN" 2>/dev/null
+        sync
+        reboot -ff ;;
+    *) melde "Aufruf: bootenv zeigen | setzen NAME=WERT ... | abgleichen ja|nein radeon|amdgpu"; exit 2 ;;
+esac

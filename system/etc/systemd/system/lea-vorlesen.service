@@ -1,0 +1,17 @@
+[Unit]
+Description=LEA: Browserdateien vorab in den RAM lesen
+DefaultDependencies=no
+After=lea-vorbereitung.service
+Before=shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=!/run/lea/vorlesen-aus
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'exec cat $(cat /usr/share/lea/vorlesen.liste) >/dev/null'
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=sysinit.target

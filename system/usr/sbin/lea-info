@@ -1,0 +1,97 @@
+#!/bin/bash
+# Zeigt alle Angaben zum Geraet. "lea-info --edid" speichert zusaetzlich die EDID beider Monitore.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+einstellungen
+DRM=${DRM:-/sys/class/drm}
+z() { printf '  %-22s %s\n' "$1" "$2"; }
+lies() { cat "$1" 2>/dev/null; }
+
+edid_name() { # Hersteller, Modell, Seriennummer aus der EDID
+    local b h i n= t s= art
+    b=$(od -An -v -tu1 "$1" 2>/dev/null | tr -s ' \n' ' ')
+    read -r -a h <<<"$b"
+    [ ${#h[@]} -ge 128 ] || return 1
+    local c=$(( (h[8] << 8) | h[9] ))
+    printf -v n '%b' "$(printf '\\x%x\\x%x\\x%x' $(( ((c >> 10) & 31) + 64 )) $(( ((c >> 5) & 31) + 64 )) $(( (c & 31) + 64 )))"
+    for i in 54 72 90 108; do
+        [ "${h[i]}" = 0 ] && [ "${h[i+1]}" = 0 ] || continue
+        art=${h[i+3]}
+        [ "$art" = 252 ] || [ "$art" = 255 ] || continue
+        t=
+        for ((k = i + 5; k < i + 18; k++)); do
+            [ "${h[k]}" != 10 ] || break
+            printf -v s '%b' "$(printf '\\x%x' "${h[k]}")"; t+=$s
+        done
+        if [ "$art" = 252 ]; then n="$n $t"; else n="$n (Seriennummer $t)"; fi
+    done
+    printf '%s' "$n"
+}
+
+echo "== Geraet"
+z CPU "$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -n 1) ($(grep -c ^processor /proc/cpuinfo) Kerne)"
+z RAM "$(awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { printf "%d MB, davon frei %d MB", t / 1024, a / 1024 }' /proc/meminfo)"
+z Hersteller/Modell "$(lies /sys/class/dmi/id/sys_vendor) $(lies /sys/class/dmi/id/product_name)"
+z BIOS "$(lies /sys/class/dmi/id/bios_vendor), Version $(lies /sys/class/dmi/id/bios_version), $(lies /sys/class/dmi/id/bios_date)"
+if [ -d /sys/firmware/efi ]; then z Startmodus UEFI; else z Startmodus "Legacy-BIOS"; fi
+read -r zeile </proc/cmdline
+p=${zeile##*lea.slot=}
+z System "$(lies /etc/lea/version | head -n 1), Platz ${p%% *}"
+z Datentraeger "$(d=$(lies "$LEA_RUN/datentraeger"); printf '%s %s' "$d" "$(lies "/sys/block/$d/device/model")")"
+z Datenpartition "$(df -h --output=used,size "$LEA_DATEN" 2>/dev/null | awk 'NR == 2 { print $1 " von " $2 " belegt" }')"
+for t in /sys/class/hwmon/hwmon*/temp1_input; do
+    [ -r "$t" ] && z "Temperatur $(lies "${t%/*}/name")" "$(( $(<"$t") / 1000 )) Grad"
+done
+
+echo; echo "== Grafik und Monitore"
+karte=; [ ! -r "$LEA_RUN/kiosk/grafik" ] || read -r karte treiber software <"$LEA_RUN/kiosk/grafik"
+karte=${karte##*/}
+z Grafiktreiber "${treiber:-unbekannt} (Software-Darstellung: ${software:-unbekannt})"
+v=$(lies "$DRM/$karte/device/mem_info_vram_total"); [ -z "$v" ] || z Grafikspeicher "$((v / 1048576)) MB"
+z "Links angeschlossen" "$MONITOR_LINKS (lea.conf: MONITOR_LINKS)"
+z "Erzwungen" "$MONITORE_ERZWINGEN"
+for s in "$DRM/$karte"-*/status; do
+    [ -r "$s" ] || continue
+    d=${s%/status}; n=${d##*/"$karte"-}
+    m=; [ "$(<"$s")" != connected ] || m=$(edid_name "$d/edid" || echo "keine EDID lesbar")
+    z "Ausgang $n" "$(<"$s")${m:+, $m}"
+done
+sock=$(cd /run/kiosk 2>/dev/null && ls -d wayland-[0-9] 2>/dev/null | head -n 1)
+if [ -n "$sock" ]; then
+    XDG_RUNTIME_DIR=/run/kiosk WAYLAND_DISPLAY=$sock wlr-randr 2>/dev/null | awk '
+        /^[^ \t]/ { n = $1 }
+        /current/ { m[n] = $1 " bei " sprintf("%.2f", $3) " Hz" }
+        /^  Position:/ { printf "  %-22s %s, Position %s\n", "Bildmodus " n, m[n], $2 }'
+fi
+z Anzeige "$(lies "$LEA_RUN/anzeige")"
+case $(lies "$LEA_RUN/anzeige") in
+    belegt*) echo "  -> Im LEA-Portal beim Infoscreen \"Geraet abmelden\" waehlen, dann hier neu starten." ;;
+    ungueltig*) echo "  -> Token im LEA-Portal neu kopieren und mit lea-wartung eintragen." ;;
+    abgemeldet*) echo "  -> Tastatur anstecken: Tab, dann Eingabe auf \"Infoscreen hier wieder anmelden\"." ;;
+esac
+
+echo; echo "== Netzwerk"
+ip -br address show scope global 2>/dev/null | sed 's/^/  /'
+z Adresse "${BASIS_URL:-nicht eingetragen}"
+z "Uhr synchronisiert" "$([ -e /run/systemd/timesync/synchronized ] && echo ja || echo nein), $(date '+%d.%m.%Y %H:%M:%S')"
+
+echo; echo "== Einrichtung"
+z Token "$([ -s "$LEA_ZUSTAND/token" ] && echo "gespeichert" || echo "fehlt")"
+z Angemeldet "$(lies "$LEA_ZUSTAND/angemeldet" || echo nein)"
+z Profilsicherung "$(stat -c %y "$LEA_PROFIL/sicherung/.vollstaendig" 2>/dev/null | cut -c1-16)"
+
+echo; echo "== Startzeit in Sekunden ab Kernelstart (BIOS-Zeit kommt dazu)"
+awk '{ printf "  %8.2f  %s\n", $1, $2 }' "$LEA_RUN/bootzeiten" 2>/dev/null
+
+if [ "${1:-}" = --edid ]; then
+    echo; echo "== EDID speichern"
+    for s in "$DRM/$karte"-*/status; do
+        [ -r "$s" ] && [ "$(<"$s")" = connected ] || continue
+        d=${s%/status}; n=${d##*/"$karte"-}
+        cat "$d/edid" >"$LEA_RUN/edid.tmp"
+        if [ -s "$LEA_RUN/edid.tmp" ]; then
+            sicher_schreiben "$LEA_DATEN/edid/$n.bin" 0644 <"$LEA_RUN/edid.tmp"
+            z "$n" "gespeichert ($(stat -c %s "$LEA_DATEN/edid/$n.bin") Byte)"
+        else z "$n" "keine EDID lesbar"; fi
+    done
+fi
+exit 0

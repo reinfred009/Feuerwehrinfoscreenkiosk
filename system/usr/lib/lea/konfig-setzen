@@ -1,0 +1,21 @@
+#!/bin/sh
+# Aendert einen Eintrag in lea.conf auf LEA-CONFIG und in der Sicherung.
+# Aufruf: konfig-setzen NAME WERT   (nicht fuer den Token verwenden)
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+name=$1 wert=$2
+case $name in BASIS_URL|MONITOR_LINKS|MONITORE_ERZWINGEN|GRAFIKTREIBER|SSH|WARTUNG) ;; *) exit 2 ;; esac
+fat_ein || exit 1
+datei=$LEA_FAT/lea.conf
+[ -s "$datei" ] || cat "$LEA_ZUSTAND/lea.conf" >"$datei" 2>/dev/null || cat /usr/share/lea/lea.conf >"$datei"
+neu=$LEA_RUN/lea.conf.neu
+(umask 077
+ LC_ALL=C tr -d '\r' <"$datei" | LC_ALL=C LEA_N="$name" LEA_W="$wert" awk '
+    BEGIN { n = ENVIRON["LEA_N"]; w = ENVIRON["LEA_W"] }
+    { z = $0; sub(/^[ \t]+/, "", z)
+      if (index(z, n "=") == 1 || match(z, "^" n "[ \t]*=")) { if (!da) print n "=" w; da = 1; next }
+      print }
+    END { if (!da) print n "=" w }' | sed 's/$/\r/' >"$neu")
+cat "$neu" >"$datei"
+fat_aus
+sicher_schreiben "$LEA_ZUSTAND/lea.conf" 0600 <"$neu"
+rm -f "$neu"

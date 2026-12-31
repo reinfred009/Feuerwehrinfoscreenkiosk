@@ -1,0 +1,16 @@
+[Unit]
+Description=LEA: Anzeige ueberwachen und Profil sichern
+DefaultDependencies=no
+After=lea-vorbereitung.service lea-kiosk.service
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/lea/waechter
+Restart=always
+RestartSec=2
+Nice=5
+
+[Install]
+WantedBy=lea-kiosk.service

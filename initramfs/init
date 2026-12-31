@@ -1,0 +1,145 @@
+#!/bin/sh
+# Startsystem des LEA-Infoscreens (busybox). Laedt SSD, Grafik und Netzwerkkarte
+# gleichzeitig, bindet das schreibgeschuetzte System und die Datenpartition ein.
+export PATH=/bin:/sbin
+mount -t devtmpfs -o mode=0755,nosuid dev /dev
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sys /sys
+mount -t tmpfs -o mode=0755,nosuid,nodev,size=64m run /run
+mkdir -p /dev/shm /dev/pts /run/lea
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=384m shm /dev/shm
+umask 022
+
+phase() { read -r up _ </proc/uptime; echo "$up $1" >>/run/lea/bootzeiten; }
+hinweis() { echo "lea-start: $*" >/dev/kmsg; }
+kurz() { usleep 20000; }
+phase startsystem
+
+. /lib/lea/konfig.sh
+read -r zeile </proc/cmdline
+platz=a erzwingen= radeon_aus=nein
+for w in $zeile; do
+    case $w in
+        lea.slot=b) platz=b ;;
+        lea.erzwingen=*) erzwingen=${w#*=} ;;
+        radeon.cik_support=0) radeon_aus=ja ;;
+    esac
+done
+
+pci_treiber() { # $1 = Anfang der PCI-Klasse; laedt den passenden Treiber, falls er im Startsystem liegt
+    for d in /sys/bus/pci/devices/*; do
+        read -r klasse <"$d/class"
+        case $klasse in "$1"*) modprobe -q "$(cat "$d/modalias")" 2>/dev/null ;; esac
+    done
+}
+grafik() { [ "$radeon_aus" = ja ] || pci_treiber 0x03; }
+netz() { # Verbindung sofort aushandeln lassen, das dauert bei Gigabit mehrere Sekunden
+    pci_treiber 0x0200
+    n=0
+    while [ "$n" -lt 50 ]; do
+        for i in /sys/class/net/e*; do [ -e "$i" ] && ip link set "${i##*/}" up 2>/dev/null && return; done
+        kurz; n=$((n + 1))
+    done
+}
+
+modprobe -q -a ahci sd_mod 2>/dev/null &
+[ -n "$erzwingen" ] || grafik &
+netz &
+modprobe -q -a squashfs overlay ext4 vfat nls_cp437 nls_ascii nls_utf8 2>/dev/null
+
+# Datentraeger an der festen Kennung im MBR erkennen
+finden() {
+    for d in /sys/block/sd* /sys/block/nvme* /sys/block/mmcblk* /sys/block/vd*; do
+        g=${d##*/}
+        [ -b "/dev/$g" ] || continue
+        [ "$(dd if="/dev/$g" bs=4 skip=110 count=1 2>/dev/null | hexdump -v -e '/1 "%02x"')" = 3141454c ] || continue
+        case $g in *[0-9]) p=/dev/${g}p ;; *) p=/dev/$g ;; esac
+        [ -b "${p}1" ] && [ -b "${p}3" ] && [ -b "${p}6" ] && return 0
+    done
+    return 1
+}
+n=0
+until finden; do
+    n=$((n + 1))
+    case $n in
+        75) modprobe -q -a xhci_pci ehci_pci ohci_pci usb_storage uas 2>/dev/null & ;;
+        1000) echo "LEA-Infoscreen: Datentraeger nicht gefunden, suche weiter ..." >/dev/console ;;
+    esac
+    kurz
+done
+echo "$g" >/run/lea/datentraeger
+phase datentraeger
+
+mkdir -p /unten /oben /neu /fat
+wurzel() { # $1 = a oder b
+    case $1 in a) nr=5 ;; b) nr=6 ;; esac
+    mount -t squashfs -o ro "${p}$nr" /unten 2>/dev/null || mount -o ro "${p}$nr" /unten 2>/dev/null || return 1
+    [ -x /unten/usr/lib/lea/vorbereitung ] && return 0
+    umount /unten
+    return 1
+}
+if ! wurzel "$platz"; then
+    hinweis "Systemplatz $platz nicht lesbar, nehme den anderen"
+    if [ "$platz" = a ]; then platz=b; else platz=a; fi
+    until wurzel "$platz"; do
+        echo "LEA-Infoscreen: kein lesbares System gefunden. Bitte neu flashen." >/dev/console
+        sleep 10
+    done
+fi
+mount -t tmpfs -o mode=0755,size=25% oben /oben
+mkdir -p /oben/o /oben/w
+mount -t overlay -o lowerdir=/unten,upperdir=/oben/o,workdir=/oben/w overlay /neu
+
+# Datenpartition: normal einbinden, sonst reparieren, zuletzt neu anlegen
+daten() { mount -t ext4 -o noatime,nosuid,nodev,errors=remount-ro "${p}3" /neu/daten 2>/dev/null; }
+im_system() { mount -o bind /dev /neu/dev; chroot /neu "$@" >/run/lea/reparatur.log 2>&1; r=$?; umount /neu/dev; return $r; }
+fehlerfrei() {
+    z=0
+    [ ! -r "/sys/fs/ext4/${p##*/}3/errors_count" ] || read -r z <"/sys/fs/ext4/${p##*/}3/errors_count"
+    [ "$z" = 0 ]
+}
+if ! daten || ! fehlerfrei; then
+    umount /neu/daten 2>/dev/null
+    hinweis "Datenpartition wird repariert"
+    im_system /sbin/e2fsck -fy "${p}3"
+    if ! daten; then
+        hinweis "Datenpartition nicht reparierbar, wird neu angelegt"
+        im_system /sbin/mke2fs -q -F -t ext4 -L LEA-DATEN "${p}3"
+        daten || hinweis "Datenpartition nicht verfuegbar, Betrieb nur im RAM"
+    fi
+fi
+
+# Gleichbleibende Geraetekennung (gleiche IP-Adresse vom Router) und letzte bekannte Uhrzeit
+mkdir -p /neu/daten/system/timesync
+if [ ! -s /neu/daten/system/machine-id ]; then
+    tr -d '-' </proc/sys/kernel/random/uuid >/neu/daten/system/machine-id.neu
+    mv /neu/daten/system/machine-id.neu /neu/daten/system/machine-id
+fi
+cat /neu/daten/system/machine-id >/neu/etc/machine-id
+mkdir -p /neu/var/lib/systemd/timesync
+mount -o bind /neu/daten/system/timesync /neu/var/lib/systemd/timesync
+
+# lea.conf nur lesen; ausgewertet wird sie vom Hauptsystem
+if mount -t vfat -o ro,umask=0077 "${p}1" /fat 2>/dev/null; then
+    (umask 077; cat /fat/lea.conf >/run/lea/lea.conf.roh 2>/dev/null || rm -f /run/lea/lea.conf.roh)
+    umount /fat
+fi
+
+# Rueckfallstufe: EDID bereitlegen, bevor der Grafiktreiber geladen wird
+if [ -n "$erzwingen" ]; then
+    mkdir -p /run/lea/firmware/edid
+    liste=
+    for a in $(echo "$erzwingen" | tr ',' ' '); do
+        cat "/neu/daten/edid/$a.bin" >"/run/lea/firmware/edid/$a.bin" 2>/dev/null
+        [ -s "/run/lea/firmware/edid/$a.bin" ] || cat /unten/usr/share/lea/ersatz-edid.bin >"/run/lea/firmware/edid/$a.bin"
+        liste="$liste${liste:+,}$a:edid/$a.bin"
+    done
+    printf '%s' /run/lea/firmware >/sys/module/firmware_class/parameters/path
+    modprobe -q drm 2>/dev/null
+    printf '%s' "$liste" >/sys/module/drm/parameters/edid_firmware 2>/dev/null
+    grafik &
+fi
+
+phase wurzel_bereit
+for m in dev proc sys run; do mount -o move "/$m" "/neu/$m"; done
+exec switch_root /neu /sbin/init

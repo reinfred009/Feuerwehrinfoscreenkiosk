@@ -1,0 +1,23 @@
+[Unit]
+Description=LEA: Infoscreen (cage und Chromium)
+DefaultDependencies=no
+After=lea-vorbereitung.service lea-ersteinrichtung.service lea-sitz.service systemd-udevd.service
+Wants=lea-sitz.service
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+User=kiosk
+Group=kiosk
+SupplementaryGroups=video render input
+RuntimeDirectory=kiosk
+RuntimeDirectoryMode=0700
+ExecStart=/usr/lib/lea/kiosk-start
+Restart=always
+RestartSec=1
+TimeoutStopSec=10
+LimitCORE=0
+
+[Install]
+WantedBy=sysinit.target

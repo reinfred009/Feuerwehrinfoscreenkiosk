@@ -1,0 +1,54 @@
+#!/bin/sh
+# Startet cage als Benutzer "kiosk", sobald Grafikkarte und seatd bereit sind.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+einstellungen
+export XDG_RUNTIME_DIR=/run/kiosk HOME=/run/kiosk
+export LIBSEAT_BACKEND=seatd
+export WLR_LIBINPUT_NO_DEVICES=1
+export WLR_DRM_NO_ATOMIC=1
+export XCURSOR_THEME=lea-leer XCURSOR_SIZE=24
+export XKB_DEFAULT_LAYOUT=de XKB_DEFAULT_VARIANT=nodeadkeys
+export LANG=C.UTF-8 LANGUAGE=de TZ=Europe/Vienna
+export MESA_SHADER_CACHE_DIR=$LEA_DATEN/mesa MESA_SHADER_CACHE_MAX_SIZE=32M
+export NO_AT_BRIDGE=1 DBUS_SESSION_BUS_ADDRESS=disabled:
+
+karte= treiber= n=0
+while [ -z "$karte" ] && [ "$n" -lt 1000 ]; do
+    for k in /sys/class/drm/card[0-9]; do
+        [ -e "$k/device/driver" ] || continue
+        t=$(readlink "$k/device/driver"); t=${t##*/}
+        case $t in simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) continue ;; esac
+        read -r nummer <"$k/dev"
+        [ -e "/run/udev/data/c$nummer" ] && [ -c "/dev/dri/${k##*/}" ] || continue
+        karte=/dev/dri/${k##*/} treiber=$t
+        break
+    done
+    [ -n "$karte" ] || { n=$((n + 1)); sleep 0.02; }
+done
+if [ -z "$karte" ]; then
+    melde "Keine Grafikkarte gefunden"
+    exit 1
+fi
+export WLR_DRM_DEVICES="$karte"
+phase "grafik_bereit"
+n=0
+while [ ! -S /run/seatd.sock ] && [ "$n" -lt 500 ]; do n=$((n + 1)); sleep 0.02; done
+
+# Ohne brauchbare 3D-Beschleunigung zeichnet die CPU. Das greift bei virtuellen
+# Grafikkarten und wenn cage mit der echten Grafikkarte mehrfach gescheitert ist.
+fehler=0; [ ! -r "$LEA_RUN/kiosk/cage-fehler" ] || read -r fehler <"$LEA_RUN/kiosk/cage-fehler"
+export LEA_SOFTWARE=nein
+case $treiber in radeon|amdgpu) ;; *) LEA_SOFTWARE=ja ;; esac
+[ "$fehler" -lt 3 ] || LEA_SOFTWARE=ja
+[ "$LEA_SOFTWARE" = nein ] || export WLR_RENDERER=pixman
+printf '%s %s %s\n' "$karte" "$treiber" "$LEA_SOFTWARE" >"$LEA_RUN/kiosk/grafik"
+melde "Grafik: $karte, Treiber $treiber, Software-Darstellung: $LEA_SOFTWARE"
+
+beginn=$(laufzeit); beginn=${beginn%.*}
+phase cage_start
+cage -d -s -m extend -- "$LEA_LIB/browser-schleife"
+code=$?
+ende=$(laufzeit); ende=${ende%.*}
+if [ $((ende - beginn)) -lt 15 ]; then echo $((fehler + 1)); else echo 0; fi >"$LEA_RUN/kiosk/cage-fehler"
+melde "cage beendet (Code $code)"
+exit 1

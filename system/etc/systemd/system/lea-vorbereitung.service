@@ -1,0 +1,14 @@
+[Unit]
+Description=LEA: Einstellungen lesen
+DefaultDependencies=no
+After=systemd-journald.socket
+Before=lea-ersteinrichtung.service lea-kiosk.service systemd-networkd.service systemd-timesyncd.service lea-ssh.service lea-wartung.service lea-vorlesen.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lea/vorbereitung
+
+[Install]
+WantedBy=sysinit.target

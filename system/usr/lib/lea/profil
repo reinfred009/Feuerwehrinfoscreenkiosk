@@ -1,0 +1,106 @@
+#!/bin/sh
+# Browserprofil verwalten: pruefen | sichern | wiederherstellen | neu
+#   aktuell         Profil, mit dem der Browser arbeitet
+#   sicherung       letzte vollstaendige Kopie nach erfolgreicher Anmeldung
+#   sicherung.alt   Zwischenstand waehrend des Austauschs
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+cd "$LEA_PROFIL" || exit 1
+umask 077
+
+quelle() { # beste vorhandene Sicherung
+    for s in sicherung sicherung.alt; do
+        [ -e "$s/.vollstaendig" ] && { printf '%s' "$s"; return 0; }
+    done
+    return 1
+}
+
+heil() { # erkennt typische Schaeden nach einem Stromausfall
+    [ -d aktuell ] || return 1
+    # Vor der ersten Sicherung gibt es nichts zu vergleichen
+    quelle >/dev/null || return 0
+    for f in "aktuell/Local State" aktuell/Default/Preferences; do
+        [ -s "$f" ] || { melde "Profil: $f fehlt oder ist leer"; return 1; }
+        [ "$(head -c 1 "$f")" = "{" ] && [ "$(tail -c 1 "$f")" = "}" ] ||
+            { melde "Profil: $f ist beschaedigt"; return 1; }
+    done
+    q=$(quelle)
+    # Neues Chromium: lokaler Speicher und Cookies in SQLite-Dateien
+    for c in Default/LocalStorage Default/Cookies Default/Network/Cookies; do
+        [ -s "$q/$c" ] || continue
+        [ "$(head -c 13 "aktuell/$c" 2>/dev/null)" = "SQLite format" ] ||
+            { melde "Profil: $c ist beschaedigt"; return 1; }
+    done
+    # Aelteres Chromium: lokaler Speicher im LevelDB-Format
+    l="Default/Local Storage/leveldb"
+    if [ -s "$q/$l/CURRENT" ]; then
+        m=; [ ! -r "aktuell/$l/CURRENT" ] || read -r m <"aktuell/$l/CURRENT"
+        case $m in MANIFEST-*) ;; *) melde "Profil: lokaler Speicher beschaedigt"; return 1 ;; esac
+        [ -s "aktuell/$l/$m" ] || { melde "Profil: lokaler Speicher unvollstaendig"; return 1; }
+    fi
+    return 0
+}
+
+wiederherstellen() {
+    s=$(quelle) || { melde "Profil: keine Sicherung vorhanden"; return 1; }
+    melde "Profil: stelle Sicherung wieder her"
+    rm -rf aktuell.neu
+    cp -a "$s" aktuell.neu && rm -f aktuell.neu/.vollstaendig && sync || return 1
+    rm -rf aktuell.defekt
+    [ ! -d aktuell ] || mv aktuell aktuell.defekt
+    mv aktuell.neu aktuell
+    sync
+    rm -rf aktuell.defekt
+}
+
+browser_prozesse() { pgrep -u "$KIOSK" -f -- "--user-data-dir=$LEA_PROFIL/aktuell|--type=" 2>/dev/null; }
+
+sichern() {
+    [ -d aktuell/Default ] || return 1
+    rm -rf sicherung.neu
+    mkdir sicherung.neu
+    # Kurz anhalten, damit alle Dateien denselben Zeitpunkt zeigen
+    pids=$(browser_prozesse | tr '\n' ' ')
+    weiter() { [ -z "$pids" ] || kill -CONT $pids 2>/dev/null; pids=; }
+    trap 'weiter; exit 1' INT TERM HUP
+    [ -z "$pids" ] || kill -STOP $pids 2>/dev/null
+    tar -C aktuell -cf - --warning=no-file-ignored \
+        --exclude='./Singleton*' --exclude='*Cache' --exclude='*_cache' --exclude='*_crx_cache' \
+        --exclude='*/Service Worker' --exclude='BrowserMetrics*' --exclude='./Crashpad' \
+        --exclude='./Safe Browsing' --exclude='*/blob_storage' . | tar -C sicherung.neu -xpf -
+    r=$?
+    weiter
+    trap - INT TERM HUP
+    [ "$r" -eq 0 ] && [ -s "sicherung.neu/Local State" ] && [ -s sicherung.neu/Default/Preferences ] ||
+        { rm -rf sicherung.neu; melde "Profil: Sicherung fehlgeschlagen"; return 1; }
+    chown --reference=aktuell sicherung.neu
+    sync
+    : >sicherung.neu/.vollstaendig
+    chown --reference=aktuell sicherung.neu/.vollstaendig      # der Browserbenutzer spielt sie zurueck
+    sync
+    if [ -d sicherung ]; then rm -rf sicherung.alt; mv sicherung sicherung.alt; fi
+    mv sicherung.neu sicherung
+    sync
+    rm -rf sicherung.alt
+    melde "Profil: Sicherung angelegt"
+}
+
+neu() {
+    rm -rf aktuell.defekt
+    [ ! -d aktuell ] || mv aktuell aktuell.defekt
+    mkdir aktuell; chown "$KIOSK:$KIOSK" aktuell 2>/dev/null
+    rm -rf sicherung sicherung.alt sicherung.neu "$LEA_ZUSTAND/angemeldet" 2>/dev/null
+    sync
+    rm -rf aktuell.defekt
+    melde "Profil: neu angelegt"
+}
+
+case ${1:-} in
+    pruefen)
+        rm -rf sicherung.neu aktuell.neu aktuell.defekt 2>/dev/null
+        heil || wiederherstellen || { mkdir -p aktuell; melde "Profil: beginne mit leerem Profil"; }
+        exit 0 ;;
+    sichern) sichern ;;
+    wiederherstellen) wiederherstellen ;;
+    neu) neu ;;
+    *) melde "Aufruf: profil pruefen|sichern|wiederherstellen|neu"; exit 2 ;;
+esac

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Wartungsmenue auf der zweiten Konsole (Strg+Alt+F2), zurueck mit Strg+Alt+F1
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+[ -t 0 ] && loadkeys -q /usr/share/lea/de.kmap 2>/dev/null
+pause() { read -r -p "Weiter mit Eingabe " _; }
+while :; do
+    einstellungen
+    printf '\033c'
+    cat <<EOF
+
+  LEA-Infoscreen: Wartung            zurueck zum Bild: Strg+Alt+F1
+
+   1  Geraete- und Monitorinformationen (lea-info)
+   2  EDID beider Monitore speichern
+   3  Monitore links/rechts tauschen     (jetzt links: $MONITOR_LINKS)
+   4  Ausgaenge erzwingen umschalten     (jetzt: $MONITORE_ERZWINGEN)
+   5  Basis-URL und Token neu eingeben
+   6  Protokoll dieses Starts ansehen
+   7  Startzeiten ansehen
+   8  System und Chromium aktualisieren (Internet)
+   9  System und Chromium aktualisieren (USB-Stick)
+   s  Eingabezeile (root)
+   n  Neu starten
+
+EOF
+    read -r -p "  Auswahl: " wahl || exit 0
+    case $wahl in
+        1) lea-info | less -R ;;
+        2) lea-info --edid | tail -n 4; pause ;;
+        3) if [ "$MONITOR_LINKS" = DP ]; then w=DVI; else w=DP; fi
+           "$LEA_LIB/konfig-setzen" MONITOR_LINKS "$w" && {
+               printf "MONITOR_LINKS='%s'\n" "$w" >>"$LEA_RUN/einstellungen.sh"
+               systemctl restart lea-monitore.service; echo "  Links ist jetzt $w."; }
+           pause ;;
+        4) if [ "$MONITORE_ERZWINGEN" = ja ]; then w=nein; else w=ja; fi
+           "$LEA_LIB/konfig-setzen" MONITORE_ERZWINGEN "$w" && {
+               printf "MONITORE_ERZWINGEN='%s'\n" "$w" >>"$LEA_RUN/einstellungen.sh"
+               echo "  Gilt ab dem naechsten Start (dabei startet das Geraet einmal zusaetzlich neu)."; }
+           pause ;;
+        5) read -r -p "  Der jetzige Infoscreen wird auf diesem Geraet abgemeldet. Fortfahren? (j/n) " a
+           case $a in j*|J*)
+               systemctl stop lea-waechter.service lea-kiosk.service
+               rm -f "$LEA_ZUSTAND/token"
+               "$LEA_LIB/profil" neu
+               "$LEA_LIB/ersteinrichtung"
+               systemctl --no-block start lea-kiosk.service lea-monitore.service lea-waechter.service ;;
+           esac ;;
+        6) journalctl -b --no-pager -o short-monotonic | less -R +G ;;
+        7) less "$LEA_DATEN/protokoll/bootzeiten.csv" ;;
+        8) lea-update; pause ;;
+        9) mkdir -p /mnt/usb; gefunden=
+           for p in /dev/sd[a-z][0-9]; do
+               [ "${p%[0-9]}" != "/dev/$(cat "$LEA_RUN/datentraeger")" ] || continue
+               mount -o ro "$p" /mnt/usb 2>/dev/null || continue
+               [ -f /mnt/usb/lea-update.tar ] && { gefunden=ja; lea-update /mnt/usb/lea-update.tar; }
+               umount /mnt/usb
+               [ -z "$gefunden" ] || break
+           done
+           [ -n "$gefunden" ] || echo "  Kein USB-Stick mit der Datei lea-update.tar gefunden."
+           pause ;;
+        s) echo "  Mit \"exit\" zurueck zum Menue."; bash -l ;;
+        n) systemctl reboot ;;
+    esac
+done

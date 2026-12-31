@@ -1,0 +1,154 @@
+#!/bin/sh
+# Beobachtet die angezeigte Seite: protokolliert die Startzeit, sichert das Profil
+# nach der Anmeldung, meldet bei verlorener Sitzung neu an und startet einen
+# haengenden Browser neu. Der Token erscheint nie im Protokoll.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+ARBEIT=$LEA_RUN/kiosk
+SEITE=${SEITE:-/usr/lib/lea/lea-seite}
+TAKT=${TAKT:-15}          # Sekunden zwischen den Pruefungen im Normalbetrieb
+STABIL=${STABIL:-60}      # so lange muss der Infoscreen laufen, bevor gesichert wird
+einstellungen
+
+abfrage() {
+    printf '%s' '(()=>{const b="'"$BASIS_URL"'",h=location.href,p=location.protocol,
+t=document.body?document.body.innerText.slice(0,20000):"";let z="andere";
+if(p==="file:")z="warten";else if(p==="chrome-error:")z="fehler";
+else if(/Infoscreen bereits ge.{1,2}ffnet/i.test(t))z="belegt";
+else if(/Im Portal abgemeldet/i.test(t))z="abgemeldet";
+else if(/Token ist ung.{1,2}ltig/i.test(t))z="ungueltig";
+else if(h.startsWith(b+"/login")||/\/login\/?$/.test(location.pathname))z="login";
+else if(location.origin===new URL(b).origin)z=document.readyState==="loading"?"laedt":"ok";
+const f=performance.getEntriesByName("first-contentful-paint")[0];
+return["LEA",z,innerWidth,innerHeight,f?Math.round(performance.now()-f.startTime):-1].join(":")})()' |
+        "$SEITE" "$DEBUG_PORT" "${1:-8000}" abfrage 2>/dev/null
+}
+
+sekunden() { _s=$(laufzeit); printf '%s' "${_s%.*}"; }
+
+seite_oeffnen() { printf '%s' "$1" | "$SEITE" "$DEBUG_PORT" 8000 oeffne 2>/dev/null; }
+
+startdaten() { # $1 = Anmeldeadresse oder leer; liest die Warteseite beim naechsten Aufruf
+    (umask 077
+     printf 'window.LEA={"ziel":"%s","anmeldung":"%s"};\n' "$BASIS_URL" "$1" >"$ARBEIT/start.js.neu"
+     chown "$KIOSK" "$ARBEIT/start.js.neu" 2>/dev/null
+     mv -f "$ARBEIT/start.js.neu" "$ARBEIT/start.js")
+}
+
+mit_token_anmelden() { # Die Warteseite uebernimmt die Anmeldung, sobald der Server erreichbar ist
+    [ -r "$LEA_ZUSTAND/token" ] || return 1
+    read -r t <"$LEA_ZUSTAND/token"
+    startdaten "$BASIS_URL/login#token=$t"
+    t=
+    seite_oeffnen "file://$ARBEIT/warten.html"
+}
+
+browser_neu() {
+    read -r pid <"$ARBEIT/browser.pid" 2>/dev/null || return 0
+    kill -TERM "$pid" 2>/dev/null; sleep 2; kill -KILL "$pid" 2>/dev/null
+    return 0
+}
+
+bootzeiten_ablegen() { # hoechstens 200 Zeilen, Format: Datum;phase=Sekunden;...
+    ziel=$LEA_DATEN/protokoll/bootzeiten.csv
+    { [ ! -r "$ziel" ] || tail -n 199 "$ziel"
+      awk -v d="$(date '+%Y-%m-%d %H:%M:%S')" 'BEGIN { printf "%s", d } { printf ";%s=%s", $2, $1 } END { print "" }' "$LEA_RUN/bootzeiten"
+    } >"$ziel.neu" && mv -f "$ziel.neu" "$ziel"
+}
+
+system_bestaetigen() { # Nach einem Update den neuen Systemplatz dauerhaft uebernehmen
+    read -r zeile </proc/cmdline
+    platz=${zeile##*lea.slot=}; platz=${platz%% *}
+    case $platz in a|b) ;; *) return 0 ;; esac
+    [ -e "$LEA_ZUSTAND/update-laeuft" ] || return 0
+    "$LEA_LIB/bootenv" setzen "lea_slot=$platz" lea_probe= && rm -f "$LEA_ZUSTAND/update-laeuft"
+    melde "Systemplatz $platz bestaetigt"
+}
+
+letzter= ok_seit= login_seit= stumm=0 gesehen=nein sichtbar=nein bestaetigt=nein
+wiederhergestellt=nein token_versuche=0 naechste_sicherung=0 fehler_seit=
+while :; do
+    antwort=$(abfrage); code=$?
+    jetzt=$(sekunden)
+    if [ "$code" -ne 0 ]; then
+        ok_seit= login_seit=
+        # Erst nach dem ersten Lebenszeichen oder nach 120 s eingreifen
+        seit=0; [ ! -r "$ARBEIT/browser-seit" ] || read -r seit <"$ARBEIT/browser-seit"
+        if [ "$code" -eq 3 ] && { [ "$gesehen" = ja ] || [ $((jetzt - seit)) -gt 120 ]; } &&
+           [ $((jetzt - seit)) -gt 30 ]; then
+            stumm=$((stumm + 1))
+            grenze=4; [ "$sichtbar" = ja ] || grenze=8
+            if [ "$stumm" -ge "$grenze" ]; then
+                melde "Seite antwortet nicht mehr, starte den Browser neu"
+                browser_neu; stumm=0 gesehen=nein
+            fi
+        fi
+        sleep 1
+        continue
+    fi
+    stumm=0 gesehen=ja
+    IFS=: read -r _ zustand breite hoehe alter <<EOF
+$antwort
+EOF
+    printf '%s %s %s\n' "$zustand" "$breite" "$hoehe" >"$LEA_RUN/anzeige"
+    if [ "$zustand" != "$letzter" ]; then
+        melde "Anzeige: $zustand ($breite x $hoehe)"
+        [ "$letzter" != "" ] || phase browser_antwortet
+        letzter=$zustand
+    fi
+    if [ "$bestaetigt" = nein ]; then bestaetigt=ja; system_bestaetigen; fi
+
+    [ "$zustand" = ok ] || ok_seit=
+    [ "$zustand" = login ] || login_seit=
+    [ "$zustand" = fehler ] || fehler_seit=
+    case $zustand in
+        ok)
+            ok_seit=${ok_seit:-$jetzt}
+            if [ "$sichtbar" = nein ] && [ "${alter:--1}" -ge 0 ]; then
+                sichtbar=ja
+                phase infoscreen_sichtbar "$(LC_ALL=C awk -v a="$alter" 'NR==1 { printf "%.2f", $1 - a / 1000 }' /proc/uptime)"
+                bootzeiten_ablegen
+            fi
+            # Bis zur bestaetigten ersten Anmeldung alles sofort auf die SSD schreiben. Sonst
+            # ginge die Geraetebindung verloren, wenn der Strom gleich danach ausfaellt.
+            [ -e "$LEA_ZUSTAND/angemeldet" ] || sync
+            if [ $((jetzt - ok_seit)) -ge "$STABIL" ] && [ "$jetzt" -ge "$naechste_sicherung" ]; then
+                if [ ! -e "$LEA_ZUSTAND/angemeldet" ]; then
+                    date '+%Y-%m-%d %H:%M:%S' | sicher_schreiben "$LEA_ZUSTAND/angemeldet" 0644
+                    melde "Anmeldung bestaetigt"
+                fi
+                startdaten ""
+                # Sicherung nach der Anmeldung und danach hoechstens einmal pro Woche
+                if [ ! -e "$LEA_PROFIL/sicherung/.vollstaendig" ] ||
+                   [ -n "$(find "$LEA_PROFIL/sicherung/.vollstaendig" -mtime +7 2>/dev/null)" ]; then
+                    if "$LEA_LIB/profil" sichern; then naechste_sicherung=$((jetzt + 3600))
+                    else naechste_sicherung=$((jetzt + STABIL)); fi
+                else naechste_sicherung=$((jetzt + 3600)); fi
+                token_versuche=0 wiederhergestellt=nein
+            fi ;;
+        login)
+            login_seit=${login_seit:-$jetzt}
+            if [ $((jetzt - login_seit)) -ge 20 ]; then
+                login_seit=$jetzt
+                if [ -e "$LEA_ZUSTAND/angemeldet" ] && [ "$wiederhergestellt" = nein ] &&
+                   [ -e "$LEA_PROFIL/sicherung/.vollstaendig" ]; then
+                    melde "Sitzung verloren, stelle das gesicherte Profil wieder her"
+                    wiederhergestellt=ja
+                    : >"$ARBEIT/wiederherstellen"; chown "$KIOSK" "$ARBEIT/wiederherstellen"
+                    browser_neu
+                elif [ "$token_versuche" -lt 3 ]; then
+                    token_versuche=$((token_versuche + 1))
+                    melde "Melde mit dem gespeicherten Token an (Versuch $token_versuche)"
+                    mit_token_anmelden
+                fi
+            fi ;;
+        fehler)
+            fehler_seit=${fehler_seit:-$jetzt}
+            if [ $((jetzt - fehler_seit)) -ge 5 ]; then
+                fehler_seit=
+                seite_oeffnen "file://$ARBEIT/warten.html"
+            fi ;;
+    esac
+    if [ "$jetzt" -lt 600 ] && { [ "$sichtbar" = nein ] || [ ! -e "$LEA_ZUSTAND/angemeldet" ]; }; then sleep 1
+    elif [ "$zustand" = ok ] && [ "$jetzt" -lt "$naechste_sicherung" ]; then sleep "$TAKT"
+    else sleep 3; fi
+done

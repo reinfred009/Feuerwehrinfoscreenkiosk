@@ -1,0 +1,85 @@
+#!/bin/sh
+# Laeuft innerhalb von cage. Startet Chromium und startet ihn nach einem Absturz neu.
+. "${LEA_LIB:-/usr/lib/lea}/gemeinsam.sh"
+einstellungen
+BROWSER=${BROWSER:-/usr/lib/chromium/chromium}
+WARTEN=${WARTEN:-/usr/share/lea/warten.html}
+ARBEIT=$LEA_RUN/kiosk
+umask 077
+
+# Verhindert die Meldung "Einige Google-API-Schluessel fehlen"
+export GOOGLE_API_KEY=no GOOGLE_DEFAULT_CLIENT_ID=no GOOGLE_DEFAULT_CLIENT_SECRET=no
+
+startdaten() { # Ziel fuer die Warteseite; der Token steht nur hier und nur bis zur ersten Anmeldung
+    ziel=$BASIS_URL anmeldung=
+    if [ ! -e "$LEA_ZUSTAND/angemeldet" ] && [ -r "$LEA_ZUSTAND/token" ]; then
+        read -r t <"$LEA_ZUSTAND/token"
+        anmeldung="$BASIS_URL/login#token=$t"
+        t=
+    fi
+    printf 'window.LEA={"ziel":"%s","anmeldung":"%s"};\n' "$ziel" "$anmeldung" >"$ARBEIT/start.js"
+    anmeldung=
+    cp "$WARTEN" "$ARBEIT/warten.html"
+}
+
+absturzmerker_entfernen() {
+    rm -f "$LEA_PROFIL"/aktuell/Singleton*
+    p=$LEA_PROFIL/aktuell/Default/Preferences
+    [ -f "$p" ] || return 0
+    grep -q '"exit_type":"Normal"' "$p" 2>/dev/null && return 0
+    sed -e 's/"exited_cleanly":false/"exited_cleanly":true/' \
+        -e 's/"exit_type":"[A-Za-z]*"/"exit_type":"Normal"/' "$p" >"$p.lea" && mv -f "$p.lea" "$p"
+}
+
+fehler=0
+while :; do
+    "$LEA_LIB/profil" pruefen
+    absturzmerker_entfernen
+    startdaten
+    set -- \
+        --ozone-platform=wayland \
+        --kiosk --start-fullscreen \
+        --user-data-dir="$LEA_PROFIL/aktuell" \
+        --disk-cache-dir="$LEA_DATEN/cache" --disk-cache-size=67108864 --media-cache-size=8388608 \
+        --remote-debugging-port="$DEBUG_PORT" \
+        --lang=de --force-device-scale-factor=1 \
+        --password-store=basic \
+        --no-first-run --no-default-browser-check --disable-search-engine-choice-screen \
+        --noerrdialogs --disable-infobars --hide-crash-restore-bubble --disable-session-crashed-bubble \
+        --disable-component-update --check-for-update-interval=31536000 \
+        --disable-background-networking --disable-sync --disable-breakpad --disable-default-apps \
+        --disable-extensions --disable-pinch --overscroll-history-navigation=0 \
+        --autoplay-policy=no-user-gesture-required \
+        --renderer-process-limit=3 \
+        --disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls
+    [ "${LEA_SOFTWARE:-nein}" = nein ] || set -- "$@" --disable-gpu
+    if [ -r "$LEA_ZUSTAND/browser-optionen" ]; then
+        while IFS= read -r o; do
+            case $o in --*) set -- "$@" "$o" ;; esac
+        done <"$LEA_ZUSTAND/browser-optionen"
+    fi
+    [ -z "${ZUSATZ:-}" ] || set -- "$@" $ZUSATZ
+    beginn=$(laufzeit); beginn=${beginn%.*}
+    phase browser_start
+    printf '%s\n' "$beginn" >"$ARBEIT/browser-seit"
+    "$BROWSER" "$@" "file://$ARBEIT/warten.html" &
+    pid=$!
+    printf '%s\n' "$pid" >"$ARBEIT/browser.pid"
+    wait "$pid"
+    code=$?
+    ende=$(laufzeit); ende=${ende%.*}
+    melde "Browser beendet (Code $code) nach $((ende - beginn)) s, Neustart"
+    if [ $((ende - beginn)) -lt 20 ]; then fehler=$((fehler + 1)); else fehler=0; fi
+    if [ -e "$ARBEIT/wiederherstellen" ]; then
+        rm -f "$ARBEIT/wiederherstellen"
+        "$LEA_LIB/profil" wiederherstellen
+        fehler=0
+    elif [ "$fehler" -eq 4 ]; then
+        "$LEA_LIB/profil" wiederherstellen
+    elif [ "$fehler" -ge 8 ]; then
+        "$LEA_LIB/profil" neu
+        rm -f "$LEA_ZUSTAND/angemeldet" 2>/dev/null
+        fehler=0
+    fi
+    sleep 1
+done

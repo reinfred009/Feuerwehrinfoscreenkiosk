@@ -1,0 +1,12 @@
+LEA-Infoscreen
+==============
+
+1. Datei lea.conf mit dem Editor oeffnen.
+2. BASIS_URL und TOKEN eintragen (beides steht im LEA-Portal beim Infoscreen).
+3. Speichern, Laufwerk auswerfen, SSD in den IGEL einbauen, einschalten.
+
+Beim ersten Start wird der Token auf die geschuetzte Datenpartition verschoben
+und hier geloescht. Das ist richtig so.
+
+Windows fragt eventuell, ob ein weiteres Laufwerk formatiert werden soll.
+Bitte immer mit "Abbrechen" antworten.

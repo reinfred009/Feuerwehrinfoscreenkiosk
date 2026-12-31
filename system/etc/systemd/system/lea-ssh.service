@@ -1,0 +1,14 @@
+[Unit]
+Description=LEA: SSH-Fernzugriff nur mit Schluessel
+After=lea-vorbereitung.service systemd-networkd.service
+ConditionPathExists=/run/lea/ssh-aktiv
+
+[Service]
+ExecStartPre=/bin/sh -c '[ -s /daten/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N "" -f /daten/ssh/ssh_host_ed25519_key'
+ExecStartPre=/bin/mkdir -p /run/sshd
+ExecStart=/usr/sbin/sshd -D -e
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
